@@ -1489,6 +1489,34 @@ def branch_on_origin(repo: Path, branch: str, commit: str = "") -> bool:
     return False
 
 
+STAGING_PATH = re.compile(r"ota_temp")
+
+
+def staging_check(root: Path, dt: str) -> tuple[list[str], str]:
+    """A testcase that reads the OTA's staging folder (ota_temp) can only run while an OTA is in progress: the folder is
+    deleted when the OTA finishes, and nobody validates mid-OTA. Such a file is moved to out/<dt>/_not_testable/
+    instead of being generated. Returns (kept files, note)."""
+    kept, notes = [], []
+    for p in candidates(root, dt):
+        try:
+            hit = bool(STAGING_PATH.search(p.read_text(errors="replace")))
+        except OSError:
+            hit = False
+        if not hit:
+            kept.append(p.name)
+            continue
+        try:
+            dest = root / "out" / dt / "_not_testable"
+            dest.mkdir(exist_ok=True)
+            shutil.move(str(p), str(dest / p.name))
+        except OSError:
+            kept.append(p.name)
+            continue
+        notes.append(f"{p.name} was not generated: it reads the OTA staging folder (ota_temp), which is deleted when the OTA "
+                     f"finishes, so it cannot run on an updated unit (moved to out/{dt}/_not_testable/).")
+    return kept, " ".join(notes)
+
+
 def duplicate_check(root: Path, dt: str) -> tuple[list[str], str, list[dict[str, Any]]]:
     """Compare the freshly generated testcases with the target branches and with what other tickets generated
     (tc_dupcheck.py). A testcase that an existing one already covers END TO END is moved to out/<dt>/_duplicate/ and
@@ -1545,7 +1573,11 @@ def verify(root: Path, job: dict[str, Any], result: dict[str, Any],
         files = [f.name for f in candidates(root, dt)]
         if outcome != "generated" or not files:
             return "failed", outcome, f"No testcase file was written to out/{dt}/. {summary}", result
+        files, stage_note = staging_check(root, dt)
+        if not files:
+            return "done", "not_testable", (stage_note + " " + summary).strip()[:1800], {**result, "outcome": "not_testable"}
         files, dup_note, dups = duplicate_check(root, dt)
+        dup_note = (stage_note + " " + dup_note).strip()
         if not files and dups:
             return "done", "covered", (dup_note + " " + summary).strip()[:1800], {**result, "outcome": "covered", "duplicates": dups}
         return "done", "generated", (summary + (" " + dup_note if dup_note else "")).strip()[:1800], {**result, "testcases": files, "duplicates": dups}

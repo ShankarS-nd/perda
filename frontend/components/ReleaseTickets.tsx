@@ -174,13 +174,23 @@ function matchesPr(prs: PullRequest[] | null | undefined, f: PrFilter): boolean 
 }
 
 // Filters live in the address bar so a link or a refresh reopens the same view.
-const URL_KEYS = { search: "rt_q", status: "rt_status", type: "rt_type", slice: "rt_tile", pr: "rt_pr", version: "rt_v", sprint: "rt_s" } as const;
+const URL_KEYS = { search: "rt_q", status: "rt_status", type: "rt_type", slice: "rt_tile", pr: "rt_pr", plat: "rt_plat", version: "rt_v", sprint: "rt_s" } as const;
 function urlParam(name: string): string {
   if (typeof window === "undefined") return "";
   return new URLSearchParams(window.location.search).get(name) ?? "";
 }
 const SLICES: Slice[] = ["has-tc", "generated", "validated", "in-runs"];
 const PR_VALUES = PR_FILTERS.map((f) => f.value);
+
+// Device types of the device registry. A ticket matches one when its testcases run on it (requirements.runs_on).
+const PLATFORMS: { value: string; label: string }[] = [
+  { value: "", label: "All platforms" },
+  { value: "krait", label: "Krait" }, { value: "krait2", label: "Krait2" },
+  { value: "bagheera", label: "Bagheera" }, { value: "bagheera2", label: "Bagheera2" },
+  { value: "bagheera3", label: "Bagheera3" }, { value: "bagheera4", label: "Bagheera4" },
+  { value: "octo", label: "Octo" },
+];
+const PLATFORM_VALUES = PLATFORMS.map((p) => p.value);
 
 const PR_LABEL: Record<string, string> = { MERGED: "Merged", OPEN: "Open", DECLINED: "Closed", DRAFT: "Draft" };
 
@@ -1280,7 +1290,7 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
   // Filters start from the address bar. A reload re-applies them once, after the tickets arrive.
   const urlFilters = useRef({
     search: urlParam(URL_KEYS.search), status: urlParam(URL_KEYS.status), type: urlParam(URL_KEYS.type),
-    slice: urlParam(URL_KEYS.slice), pr: urlParam(URL_KEYS.pr),
+    slice: urlParam(URL_KEYS.slice), pr: urlParam(URL_KEYS.pr), plat: urlParam(URL_KEYS.plat),
   });
   const keepUrlFilters = useRef(true);
   const [search, setSearch] = useState(urlFilters.current.search);
@@ -1288,6 +1298,7 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
   const [type, setType] = useState(urlFilters.current.type);
   const [slice, setSlice] = useState<Slice>(SLICES.includes(urlFilters.current.slice as Slice) ? (urlFilters.current.slice as Slice) : "");
   const [prFilter, setPrFilter] = useState<PrFilter>(PR_VALUES.includes(urlFilters.current.pr as PrFilter) ? (urlFilters.current.pr as PrFilter) : "");
+  const [platform, setPlatform] = useState(PLATFORM_VALUES.includes(urlFilters.current.plat) ? urlFilters.current.plat : "");
   const [sort, setSort] = useState<{ col: SortKey; dir: 1 | -1 } | null>(null);
 
   // Live-sync bookkeeping.
@@ -1365,7 +1376,7 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
       setSyncOk(true);
       // First load of the page keeps the filters from the link; picking another release resets them.
       if (keepUrlFilters.current) keepUrlFilters.current = false;
-      else { setStatus(""); setType(""); setSearch(""); setSlice(""); setPrFilter(""); }
+      else { setStatus(""); setType(""); setSearch(""); setSlice(""); setPrFilter(""); setPlatform(""); }
       loadPrs(body.tickets.map((t: Ticket) => t.key));
     } catch (e) {
       setTickets(null);
@@ -1584,6 +1595,7 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
       if (slice === "validated" && s?.validated !== "Yes") return false;
       if (slice === "in-runs" && (s?.included_in_runs ?? "") === "") return false;
       if (!matchesPr(prMap[t.key], prFilter)) return false;
+      if (platform && !(reqs[t.key]?.runs_on ?? []).some((p) => p.toLowerCase() === platform)) return false;
       if (!q) return true;
       return [t.key, t.summary, t.assignee, ...t.labels].some((v) => v.toLowerCase().includes(q));
     });
@@ -1602,14 +1614,14 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
       const x = val(a), y = val(b);
       return (x < y ? -1 : x > y ? 1 : 0) * sort.dir;
     });
-  }, [tickets, teamStatus, prMap, prFilter, search, status, type, slice, sort]);
+  }, [tickets, teamStatus, prMap, prFilter, platform, reqs, search, status, type, slice, sort]);
 
   const toggleSort = (col: SortKey) =>
     setSort((s) => (s?.col !== col ? { col, dir: 1 } : s.dir === 1 ? { col, dir: -1 } : null));
 
   const toggleSlice = (s: Slice) => setSlice((cur) => (cur === s ? "" : s));
-  const filtered = !!(search || status || type || slice || prFilter);
-  const clearFilters = () => { setSearch(""); setStatus(""); setType(""); setSlice(""); setPrFilter(""); };
+  const filtered = !!(search || status || type || slice || prFilter || platform);
+  const clearFilters = () => { setSearch(""); setStatus(""); setType(""); setSlice(""); setPrFilter(""); setPlatform(""); };
 
   // Sprints are named after their release ("x.6.19_Sprint1" for "x.6.19.rc.1"),
   // so the ones for the chosen fix version go first.
@@ -1628,10 +1640,10 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
     const u = new URL(window.location.href);
     const set = (k: string, v: string) => (v ? u.searchParams.set(k, v) : u.searchParams.delete(k));
     set(URL_KEYS.search, search); set(URL_KEYS.status, status); set(URL_KEYS.type, type);
-    set(URL_KEYS.slice, slice); set(URL_KEYS.pr, prFilter);
+    set(URL_KEYS.slice, slice); set(URL_KEYS.pr, prFilter); set(URL_KEYS.plat, platform);
     set(URL_KEYS.version, query.fixVersion); set(URL_KEYS.sprint, query.sprint);
     if (u.href !== window.location.href) window.history.replaceState(null, "", u);
-  }, [search, status, type, slice, prFilter, query.fixVersion, query.sprint]);
+  }, [search, status, type, slice, prFilter, platform, query.fixVersion, query.sprint]);
 
   // ---- render -------------------------------------------------------------
 
@@ -1807,6 +1819,11 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
               </select>
               <select value={prFilter} onChange={(e) => setPrFilter(e.target.value as PrFilter)} aria-label="Pull requests" className="ds-input !rounded-full !py-2 !text-[13px]">
                 {PR_FILTERS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+              </select>
+              <select value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="Platform"
+                title="Tickets whose testcases run on this device type. Tickets without generated testcases have no platform information yet, so they are hidden while a platform is chosen."
+                className="ds-input !rounded-full !py-2 !text-[13px]">
+                {PLATFORMS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
               </select>
               {filtered && (
                 <button onClick={clearFilters} className="rounded-full px-3 py-1.5 text-[12px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/10">

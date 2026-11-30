@@ -219,6 +219,12 @@ what would raise or lower that confidence.
 
 ## 3. Write the candidate test
 
+**Never read the OTA staging folder (`ota_temp`) from a testcase.** The OTA deletes it when it finishes, and testing
+is done on updated units, so such a testcase can only run mid-OTA and ends as a permanent failure or NA. Test the
+installed END STATE instead (the file, line, config key, binary string or service state the OTA left). If the only way
+to check the behaviour is through the staged OTA scripts, say the ticket is `not_testable` on a device. The worker
+moves any testcase that mentions `ota_temp` to `out/<DT>/_not_testable/`.
+
 Use only methods that appear in the manifest (`out/_cache/manifest/<branch>.json`); oracle log
 lines taken verbatim from real source or real Jira comments — never invented.
 
