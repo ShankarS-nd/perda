@@ -146,6 +146,13 @@ different (and correct) test design entirely. It also supplied the real force-th
 (`i2cset`/`gpio_test`) and the ticket's own `Service/Component Name` field, which resolved a
 component-inference guess the automated step alone couldn't make.
 
+**Treat the linked TC ticket as knowledge, whatever the PR state.** It is the developer's own account
+of how to trigger and observe the fix, so use it to design the testcase even when the fix PRs are
+still open or only partly readable: combine the ticket with the open PR's current code (read its
+branch over git) and write the testcase. An unmerged PR is not by itself a reason to stop with
+`failed` when a TC ticket gives enough to build a testcase; note in `summary` that it was built
+from an open PR. No step-by-step mapping is required, only that the ticket shapes the testcase.
+
 ## 2. Understand the bug — read the actual diffs, not just filenames
 
 Open `research_bundle.json`'s `dev_status_prs` and **read every merged PR's diff line by line**,
@@ -196,6 +203,11 @@ Having actually read them, make an explicit call:
   proceed to generate, and say explicitly in your response (not just `bug_analysis.json`) which
   existing tests you checked and why they don't already cover this.
 - **If nothing relevant exists** — proceed to generate, same as before.
+**An existing test that checks the fix only PARTLY is not a duplicate.** If the old test misses the trigger, the
+changed behaviour or the oracle of this fix (it covers the area, not the fix end to end), generate the new
+testcase and name the gap. The worker also runs `tools/tc_dupcheck.py` after you finish: a testcase whose
+distinctive checks and fix markers an existing testcase (target branch or another ticket's output) already
+contains is moved to `out/<DT>/_duplicate/` and not generated; a partial overlap is kept.
 This isn't optional busywork: generating a redundant candidate wastes the human reviewer's time
 and dilutes the point of the coverage bar (§ above) — more tests should mean more real coverage,
 not more near-duplicates.
@@ -595,6 +607,16 @@ The one Jira write this pipeline makes is creating the TC subtask in §7, and on
 
 
 ## 12. Dashboard-driven stages
+
+**Device pre-checks (`validation_requirements.fix_checks`) prove the END STATE, never a leftover.** The dashboard
+runs these read-only checks on each device before a run, and a wrong answer stops the run, so a bad check blocks
+real work. Test what stays on a device after the fix is installed: the installed file or line, a config key, a
+string or md5 in a binary, a service state, the package version. Never use evidence that disappears or rotates as
+proof: an OTA staging folder (`ota_temp`, deleted when the OTA finishes), a log line, a `/tmp` file, a process list.
+Mark each check `"required": true` when it proves the fix (an end-state check that separates the two builds) and
+`"required": false` when it only supports; only required checks stop a run, and at least one must be required. The
+worker treats any check on transient evidence as advisory whatever you write, and turns a check off for good when a
+run that went ahead despite it passes with the fix and fails without it.
 
 The perda dashboard (Release Tickets, Team status columns) starts this skill unattended through
 the claude CLI, one stage at a time, with arguments of this shape:

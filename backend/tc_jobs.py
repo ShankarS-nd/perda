@@ -456,7 +456,8 @@ def clean_requirements(data: Any) -> dict[str, Any]:
     ok = ("match", "nomatch", "skip")
     out["device_checks"] = [
         {"what": " ".join(str(c.get("what") or "").split())[:200],
-         "fixed": c.get("fixed") if c.get("fixed") in ok else "skip", "unfixed": c.get("unfixed") if c.get("unfixed") in ok else "skip"}
+         "fixed": c.get("fixed") if c.get("fixed") in ok else "skip", "unfixed": c.get("unfixed") if c.get("unfixed") in ok else "skip",
+         "required": c.get("required") is not False}
         for c in checks[:12] if isinstance(c, dict) and str(c.get("what") or "").strip()]
     val = data.get("validation") if isinstance(data.get("validation"), dict) else {}
     out["validation"] = {

@@ -43,7 +43,7 @@ type JobMap = Record<string, Partial<Record<Stage, TcJob>>>;
 interface TcRequirements {
   runs_on: string[]; na_on: string[]; needs: string[]; notes: string[]; testcases: string[];
   fixed_build: string; unfixed_build: string;
-  device_checks?: { what: string; fixed: string; unfixed: string }[];
+  device_checks?: { what: string; fixed: string; unfixed: string; required?: boolean }[];
   pr_snapshot?: Record<string, string>; pr_snapshot_at?: string;
   pr_coverage?: Record<string, { used: boolean | null; why: string; by: string }>;
   pr_new_commits?: { pr: string; before: string; now: string }[];
@@ -916,13 +916,13 @@ function JobPanel({
                       <b>Checked on each device before the run:</b>{" "}
                       {req?.device_checks?.length ? (
                         <>
-                          <span className="text-sky-200/80">a read-only login looks for the fix (must be there on the device with the fix, absent on the one without) so a wrong device is stopped in seconds.</span>
+                          <span className="text-sky-200/80">a read-only login looks for the fix (must be there on the device with the fix, absent on the one without) so a wrong device is stopped in seconds. Checks marked warning only never stop a run.</span>
                           <ul className="mt-0.5 list-[circle] space-y-0.5 pl-4">
-                            {req.device_checks.map((c, i) => <li key={i}>{c.what} <span className="text-sky-200/60">(with fix: {c.fixed}, without: {c.unfixed})</span></li>)}
+                            {req.device_checks.map((c, i) => <li key={i}>{c.what} <span className="text-sky-200/60">(with fix: {c.fixed}, without: {c.unfixed}{c.required === false ? "; warning only, never stops a run" : ""})</span></li>)}
                           </ul>
                           <label className="mt-1 flex cursor-pointer items-start gap-2 text-sky-100">
                             <input type="checkbox" className="mt-0.5" checked={form.skip_device_checks} onChange={(e) => set({ skip_device_checks: e.target.checked })} />
-                            <span>Run even if a device fails these checks</span>
+                            <span>Run even if a device fails these checks <span className="text-sky-200/60">(use it when you know the device is right; a clean run then switches the wrong check off)</span></span>
                           </label>
                         </>
                       ) : <span className="text-sky-200/80">no automatic checks recorded for this ticket yet (they are written when the testcases are generated or regenerated).</span>}

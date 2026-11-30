@@ -307,6 +307,28 @@ def judge_validation(root: Path, job: dict[str, Any], result: dict[str, Any], ou
                    "testcase_sides": {n: {"fixed": f, "unfixed": u} for n, (f, u) in sides.items()}}
 
 
+def mark_unreliable_checks(root: Path, dt: str, overridden: list[dict[str, str]]) -> list[str]:
+    """A clean run (passed with the fix, failed without it) that went ahead although these checks disagreed proves the
+    checks wrong: stop them from blocking, keep them as warnings. Returns the commands changed."""
+    path = root / "out" / dt / "bug_analysis.json"
+    try:
+        data = json.loads(path.read_text())
+        raw = data["validation_requirements"]["fix_checks"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    cmds = {str(o.get("command")) for o in overridden}
+    changed = []
+    for c in raw if isinstance(raw, list) else []:
+        if isinstance(c, dict) and str(c.get("command")).strip() in cmds and not c.get("unreliable"):
+            c["required"] = False
+            c["unreliable"] = (f"{time.strftime('%Y-%m-%d')}: the testcase passed with the fix and failed without it although "
+                               f"this check disagreed, so the check does not stop runs any more")
+            changed.append(str(c["command"]))
+    if changed:
+        path.write_text(json.dumps(data, indent=2) + "\n")
+    return changed
+
+
 def commit_validation_state(root: Path, job: dict[str, Any], result: dict[str, Any]) -> None:
     params = job.get("params") or {}
     sides = {n: (v.get("fixed", ""), v.get("unfixed", "")) for n, v in (result.get("testcase_sides") or {}).items()}
@@ -459,7 +481,8 @@ def requirements(root: Path, dt: str) -> dict[str, Any]:
         "testcases": [f.name for f in candidates(root, dt)],
         "pr_coverage": pr_coverage(root, dt),
         "pr_snapshot": pr_snapshot(root, dt)[0], "pr_snapshot_at": pr_snapshot(root, dt)[1],
-        "device_checks": [{"what": c["what"], "fixed": c["fixed"], "unfixed": c["unfixed"]} for c in fix_checks(root, dt)],
+        "device_checks": [{"what": c["what"], "fixed": c["fixed"], "unfixed": c["unfixed"], "required": c["required"]}
+                          for c in fix_checks(root, dt)],
         "validation": validation_view(root, dt),
     }
 
@@ -873,6 +896,9 @@ SYSTEMCTL_READ = {"is-active", "is-enabled", "status", "show", "cat", "list-unit
 DPKG_READ = {"-l", "-s", "-L", "--list", "--status", "-W"}
 CHECK_BAD = re.compile(r"[;&<>`\n\r]|\$\(")
 EXPECT = ("match", "nomatch", "skip")
+# Evidence that disappears or rotates (OTA staging folders, logs, temp files, process lists) is never proof that
+# a fix is missing, so a check on it only warns and never stops a run.
+TRANSIENT_CHECK = re.compile(r"ota_temp|/tmp/|/var/log|nddevice/log|\.log\b|journalctl|dmesg|\bps\b")
 
 
 def safe_check_command(cmd: str) -> bool:
@@ -919,35 +945,60 @@ def fix_checks(root: Path, dt: str) -> list[dict[str, str]]:
         except re.error:
             continue
         fx, un = str(c.get("fixed") or "skip").lower(), str(c.get("unfixed") or "skip").lower()
+        # `required`: only checks that prove the end state can stop a run. Transient evidence, a check Claude marked
+        # `"required": false`, and a check a real run proved unreliable (`unreliable`) only warn.
+        required = c.get("required") is not False and not c.get("unreliable") and not TRANSIENT_CHECK.search(str(c["command"]))
         out.append({"what": " ".join(str(c.get("what") or c["command"]).split())[:200], "command": str(c["command"]).strip(),
                     "match": str(c.get("match") or ""), "fixed": fx if fx in EXPECT else "skip",
-                    "unfixed": un if un in EXPECT else "skip"})
+                    "unfixed": un if un in EXPECT else "skip", "required": required})
     return out
 
 
-def judge_checks(checks: list[dict[str, str]], side: str, results: list[dict[str, Any]], label: str,
-                 device_id: str, req: dict[str, Any]) -> str | None:
-    """Why the device is wrong for its role, or None. `side` is "fixed" or "unfixed"."""
+RUN_ANYWAY = (" If you know the device is right, tick \"Run even if a device fails these checks\" in Validate and start it "
+              "again; a clean pass and fail-without-the-fix run then marks this check as not reliable.")
+
+
+def check_failures(checks: list[dict[str, str]], side: str, results: list[dict[str, Any]]) -> list[tuple[dict[str, str], str, str]]:
+    """Every check whose output is not what the device's role needs: (check, wanted, seen)."""
+    bad = []
     for c, r in zip(checks, results):
         want = c.get(side, "skip")
         if want == "skip":
             continue
         out = str(r.get("out") or "")
         found = bool(re.search(c["match"], out, re.M)) if c["match"] else r.get("rc") == 0
-        if (want == "match") == found:
-            continue
-        seen = " ".join(out.split())[:160] or "(no output)"
-        if side == "fixed":
-            build = f" It needs: {req['fixed_build']}" if req.get("fixed_build") else ""
-            return (f"{label} {device_id} does not have the fix: {c['what']}. Expected the check "
-                    f"`{c['command']}` to {'match' if want == 'match' else 'not match'} `{c['match']}`; it gave: {seen}.{build}")
-        build = f" It should be: {req['unfixed_build']}" if req.get("unfixed_build") else ""
-        if want == "nomatch":
-            return (f"{label} {device_id} already has the fix, so it cannot show the bug: {c['what']}. "
-                    f"`{c['command']}` matched `{c['match']}` ({seen}).{build}")
-        return (f"{label} {device_id} is not set up for this test: {c['what']}. Expected `{c['command']}` to match "
-                f"`{c['match']}`; it gave: {seen}.{build}")
-    return None
+        if (want == "match") != found:
+            bad.append((c, want, " ".join(out.split())[:160] or "(no output)"))
+    return bad
+
+
+def check_message(c: dict[str, str], want: str, seen: str, side: str, label: str, device_id: str, req: dict[str, Any]) -> str:
+    if side == "fixed":
+        build = f" It needs: {req['fixed_build']}" if req.get("fixed_build") else ""
+        return (f"{label} {device_id} does not have the fix: {c['what']}. Expected the check "
+                f"`{c['command']}` to {'match' if want == 'match' else 'not match'} `{c['match']}`; it gave: {seen}.{build}")
+    build = f" It should be: {req['unfixed_build']}" if req.get("unfixed_build") else ""
+    if want == "nomatch":
+        return (f"{label} {device_id} already has the fix, so it cannot show the bug: {c['what']}. "
+                f"`{c['command']}` matched `{c['match']}` ({seen}).{build}")
+    return (f"{label} {device_id} is not set up for this test: {c['what']}. Expected `{c['command']}` to match "
+            f"`{c['match']}`; it gave: {seen}.{build}")
+
+
+def judge_checks(checks: list[dict[str, str]], side: str, results: list[dict[str, Any]], label: str,
+                 device_id: str, req: dict[str, Any], learn: dict[str, Any] | None = None) -> str | None:
+    """Why the device is wrong for its role, or None. `side` is "fixed" or "unfixed". Only REQUIRED checks stop a run;
+    an advisory one is noted in `learn["advisory"]` and the run goes on."""
+    problem = None
+    for c, want, seen in check_failures(checks, side, results):
+        if c.get("required", True):
+            if learn is not None:
+                learn.setdefault("overridden", []).append({"command": c["command"], "side": side})
+            problem = problem or check_message(c, want, seen, side, label, device_id, req) + RUN_ANYWAY
+        elif learn is not None:
+            learn.setdefault("advisory", []).append(f"{label} {device_id}: {c['what']} (it looks at something that can disappear, "
+                                                    f"so this is not evidence the fix is missing)")
+    return problem
 
 
 def run_device_checks(root: Path, info: dict[str, Any], password: str, checks: list[dict[str, str]]) -> dict[str, Any]:
@@ -965,7 +1016,7 @@ def run_device_checks(root: Path, info: dict[str, Any], password: str, checks: l
 
 
 def device_state_problem(root: Path, info: dict[str, Any], password: str, side: str, label: str, device_id: str,
-                         req: dict[str, Any], checks: list[dict[str, str]]) -> str | None:
+                         req: dict[str, Any], checks: list[dict[str, str]], learn: dict[str, Any] | None = None) -> str | None:
     """Log in read-only and compare the device with what its role needs. A check that cannot run is not a verdict."""
     todo = [c for c in checks if c.get(side, "skip") != "skip"]
     if not todo:
@@ -975,7 +1026,7 @@ def device_state_problem(root: Path, info: dict[str, Any], password: str, side: 
         return f"{label} {device_id} ({info['device_ip']}): the password was not accepted."
     if ans.get("error") or len(ans.get("results") or []) != len(todo):
         return None
-    return judge_checks(todo, side, ans["results"], label, device_id, req)
+    return judge_checks(todo, side, ans["results"], label, device_id, req, learn)
 
 
 def parse_device_info(out: str) -> dict[str, Any] | None:
@@ -992,7 +1043,8 @@ def parse_device_info(out: str) -> dict[str, Any] | None:
 
 def preflight_device(root: Path, skill_dir: Path, device_id: str, label: str,
                      req: dict[str, Any] | None = None, side: str = "", password: str = "",
-                     checks: list[dict[str, str]] | None = None) -> str | None:
+                     checks: list[dict[str, str]] | None = None, learn: dict[str, Any] | None = None,
+                     block: bool = True) -> str | None:
     py, script = root / ".venv" / "bin" / "python3", skill_dir / "scripts" / "detect_device.py"
     if not py.exists() or not script.exists():
         return None
@@ -1012,7 +1064,8 @@ def preflight_device(root: Path, skill_dir: Path, device_id: str, label: str,
     problem = check_ssh(rc, err, label, device_id, user, ip)
     if problem or not (checks and side and password):
         return problem
-    return device_state_problem(root, info, password, side, label, device_id, req or {}, checks)
+    problem = device_state_problem(root, info, password, side, label, device_id, req or {}, checks, learn)
+    return problem if block else None      # "run anyway": still looked at, so a clean run can teach which check is wrong
 
 
 def precheck(root: Path, job: dict[str, Any], skill_dir: Path | None = None) -> str | None:
@@ -1051,11 +1104,14 @@ def precheck(root: Path, job: dict[str, Any], skill_dir: Path | None = None) -> 
             # Cheap checks first: a wrong ID or a changed host key is found in seconds, before claude
             # runs, instead of after the run has started (and before any Jira ticket is created).
             req = requirements(root, dt)
-            checks = [] if params.get("skip_device_checks") else fix_checks(root, dt)
+            checks = fix_checks(root, dt)
+            skip = bool(params.get("skip_device_checks"))
+            learn = job.setdefault("_learn", {})
             for key, label, side, pw in (("device_id", "Device", "fixed", "device_password"),
                                          ("unfixed_device_id", "Unfixed device", "unfixed", "unfixed_device_password")):
                 if params.get(key):
-                    problem = preflight_device(root, skill_dir, params[key], label, req, side, secrets.get(pw, ""), checks)
+                    problem = preflight_device(root, skill_dir, params[key], label, req, side, secrets.get(pw, ""), checks,
+                                               learn, block=not skip)
                     if problem:
                         return problem
         return None
@@ -1143,7 +1199,12 @@ def build_prompt(job: dict[str, Any], result_file: Path) -> str:
         "verified it. Use code the PR really changed (a config key or section it added, a string or md5 in a file it touched) so the "
         "check separates the two builds, plus what both devices need (a service that must be active: fixed `match` and "
         "unfixed `match`). Base each on what you verified in the diff and on a device if you had one; leave out a check you "
-        "cannot make reliable.")
+        "cannot make reliable. "
+        "Every check must test the END STATE that stays on a device: the installed file or line, a config key, a binary "
+        "string, an md5, a service state, the package version. Never use something temporary as proof: an OTA staging "
+        "folder such as ota_temp (it is deleted when the OTA finishes), a log line, a /tmp file, a process list. Add "
+        "`\"required\": true` to the checks that PROVE the fix (an end-state check that separates the two builds) and "
+        "`\"required\": false` to supporting ones; only required checks stop a run, and at least one must be required.")
     pr_note = (
         "\n\nReading pull requests: `gh` is not installed and GITHUB_TOKEN is usually invalid, so the GitHub API often "
         "fails. That is NOT a reason to give up on a PR. Git over SSH works: in the PR's repo under repos/, run "
@@ -1199,8 +1260,17 @@ def build_prompt(job: dict[str, Any], result_file: Path) -> str:
         "platform, delete the extra file, and re-run validate_candidate.py. Do this only when neither file has a real Jira TC "
         "id yet (its name still has a placeholder id and `jira_tc_subtasks` has no entry for it); if one already has a Jira "
         "id, do not merge, and say in `summary` that they could be merged.")
+    tc_note = (
+        "\n\nLinked TC tickets are KNOWLEDGE for writing the testcases. Read every linked TC-project ticket in full "
+        "(research_bundle.json `linked_test_cases`) and use what it says as you would use an expert's notes: the "
+        "commands that force the bug, the exact log lines expected, which outcomes are allowed to vary, the setup and "
+        "devices it needs. This holds even when the fix PRs are still OPEN or only partly readable: write the testcases "
+        "from the TC ticket plus the open PR's current code (read it over git as described below), and do not stop with "
+        "`failed` only because a PR is not merged. Keep every step the ticket gives that the framework can run, and when "
+        "the ticket and the code disagree trust the code for names and the ticket for intent. Do not write a mapping of "
+        "its steps; just let it shape the testcases.")
     if stage == "generate":
-        return head + common + req_note + pr_note
+        return head + common + req_note + tc_note + pr_note
     if stage == "regenerate":
         return head + req_note + pr_note + common.replace(
             "for the `regenerate` stage", "(\"Regenerate after merge\") for the `regenerate` stage") + (
@@ -1222,6 +1292,11 @@ def build_prompt(job: dict[str, Any], result_file: Path) -> str:
         if p.get("unfixed_device_id"):
             extra += f" unfixed-device={p['unfixed_device_id']}"
             note += ("\n\nThe password of the device WITHOUT the fix is in BUGREG_UNFIXED_DEVICE_PASSWORD.")
+        adv = (job.get("_learn") or {}).get("advisory") or []
+        if adv:
+            note += ("\n\nThe dashboard's pre-check found these ADVISORY mismatches. They look at things that disappear or "
+                     "rotate (OTA staging folders, logs), so they are not evidence that the fix is missing. Judge the fix "
+                     "by the testcase result and the installed end state, not by these:\n- " + "\n- ".join(adv[:6]))
         if mode == "fixed":
             note += (" No device without the fix is part of this run: skip the fail-without-the-fix run and do not "
                      "treat that as a gap of this run (the dashboard keeps track of it).")
@@ -1414,6 +1489,43 @@ def branch_on_origin(repo: Path, branch: str, commit: str = "") -> bool:
     return False
 
 
+def duplicate_check(root: Path, dt: str) -> tuple[list[str], str, list[dict[str, Any]]]:
+    """Compare the freshly generated testcases with the target branches and with what other tickets generated
+    (tc_dupcheck.py). A testcase that an existing one already covers END TO END is moved to out/<dt>/_duplicate/ and
+    not generated; one that an existing testcase covers only partly is kept. Returns (kept files, note, report).
+    A failure of the check itself never blocks generation."""
+    files = [f.name for f in candidates(root, dt)]
+    try:
+        import tc_dupcheck
+        rep = tc_dupcheck.check_ticket(root, dt)
+    except Exception as exc:              # noqa: BLE001 - a broken checker must not stop the job
+        return files, f"(duplicate check could not run: {str(exc)[:120]})", []
+    notes, kept, dups = [], list(files), []
+    for r in rep["results"]:
+        if r["verdict"] == "duplicate":
+            src = root / "out" / dt / r["testcase"]
+            dest = root / "out" / dt / "_duplicate"
+            try:
+                dest.mkdir(exist_ok=True)
+                shutil.move(str(src), str(dest / r["testcase"]))
+            except OSError:
+                continue
+            kept.remove(r["testcase"])
+            dups.append(r)
+            notes.append("Not generated, already covered: " + tc_dupcheck.explain(r) +
+                         f" (moved to out/{dt}/_duplicate/; move it back if you disagree.)")
+        elif r["verdict"] == "overlap":
+            notes.append(tc_dupcheck.explain(r))
+    path = root / "out" / dt / "bug_analysis.json"
+    try:
+        data = json.loads(path.read_text())
+        data["duplicate_check"] = {"checked_at": time.strftime("%Y-%m-%d %H:%M"), **{k: rep[k] for k in ("checked_against", "results")}}
+        path.write_text(json.dumps(data, indent=2) + "\n")
+    except (OSError, ValueError):
+        pass
+    return kept, " ".join(notes), dups
+
+
 def verify(root: Path, job: dict[str, Any], result: dict[str, Any],
            before: dict[str, str] | None = None) -> tuple[str, str, str, dict[str, Any]]:
     """(status, outcome, message, result) after checking the claimed result against reality."""
@@ -1433,7 +1545,10 @@ def verify(root: Path, job: dict[str, Any], result: dict[str, Any],
         files = [f.name for f in candidates(root, dt)]
         if outcome != "generated" or not files:
             return "failed", outcome, f"No testcase file was written to out/{dt}/. {summary}", result
-        return "done", "generated", summary, {**result, "testcases": files}
+        files, dup_note, dups = duplicate_check(root, dt)
+        if not files and dups:
+            return "done", "covered", (dup_note + " " + summary).strip()[:1800], {**result, "outcome": "covered", "duplicates": dups}
+        return "done", "generated", (summary + (" " + dup_note if dup_note else "")).strip()[:1800], {**result, "testcases": files, "duplicates": dups}
 
     if stage == "regenerate":
         after = snapshot(root, dt)
@@ -1816,6 +1931,13 @@ def run_job(api: Api, args: argparse.Namespace, job: dict[str, Any]) -> None:
             commit_validation_state(root, job, final)
         except OSError as exc:
             print(f"  could not record the validation state: {exc}", flush=True)
+        learn = (job.get("_learn") or {}).get("overridden") or []
+        if learn and final.get("fixed_result") == "pass" and final.get("unfixed_result") == "fail":
+            try:
+                for cmd in mark_unreliable_checks(root, dt, learn):
+                    message += f"\nDevice check marked not reliable (the run proved it wrong): `{cmd}`"
+            except OSError as exc:
+                print(f"  could not mark the device check: {exc}", flush=True)
     if stage == "regenerate" and status == "done" and outcome == "updated":
         message += supersede_validation(root, dt)
     finish(status, outcome, message, final)
