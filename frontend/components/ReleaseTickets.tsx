@@ -184,11 +184,11 @@ const PR_VALUES = PR_FILTERS.map((f) => f.value);
 
 // Device types of the device registry. A ticket matches one when its testcases run on it (requirements.runs_on).
 const PLATFORMS: { value: string; label: string }[] = [
-  { value: "", label: "All platforms" },
-  { value: "krait", label: "Krait" }, { value: "krait2", label: "Krait2" },
-  { value: "bagheera", label: "Bagheera" }, { value: "bagheera2", label: "Bagheera2" },
-  { value: "bagheera3", label: "Bagheera3" }, { value: "bagheera4", label: "Bagheera4" },
-  { value: "octo", label: "Octo" },
+  { value: "", label: "Validate on: any platform" },
+  { value: "krait", label: "Validate on: Krait" }, { value: "krait2", label: "Validate on: Krait2" },
+  { value: "bagheera", label: "Validate on: Bagheera" }, { value: "bagheera2", label: "Validate on: Bagheera2" },
+  { value: "bagheera3", label: "Validate on: Bagheera3" }, { value: "bagheera4", label: "Validate on: Bagheera4" },
+  { value: "octo", label: "Validate on: Octo" },
 ];
 const PLATFORM_VALUES = PLATFORMS.map((p) => p.value);
 
@@ -1820,8 +1820,8 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
               <select value={prFilter} onChange={(e) => setPrFilter(e.target.value as PrFilter)} aria-label="Pull requests" className="ds-input !rounded-full !py-2 !text-[13px]">
                 {PR_FILTERS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
               </select>
-              <select value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="Platform"
-                title="Tickets whose testcases run on this device type. Tickets without generated testcases have no platform information yet, so they are hidden while a platform is chosen."
+              <select value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="Validate on platform"
+                title="Show only the tickets whose testcases can be validated on this device type (from each ticket's recorded platforms). Tickets without generated testcases have no platform information yet, so they are hidden while a platform is chosen."
                 className="ds-input !rounded-full !py-2 !text-[13px]">
                 {PLATFORMS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
               </select>
