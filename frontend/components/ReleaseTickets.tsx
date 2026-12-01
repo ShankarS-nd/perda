@@ -705,9 +705,10 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 
 /** The form that starts a stage, or the live view of a job. */
 function JobPanel({
-  panel, lastGenerate, lastValidate, acceptedBy, req, includedIn, prs, worker, onClose, onStarted,
+  panel, lastGenerate, lastValidate, acceptedBy, req, includedIn, prs, worker, busyDevices, onClose, onStarted,
 }: {
   panel: Panel; lastGenerate?: TcJob; lastValidate?: TcJob; acceptedBy?: string; req?: TcRequirements; includedIn?: string[]; prs?: PullRequest[] | null; worker: WorkerState | null;
+  busyDevices?: Record<string, string>;
   onClose: () => void; onStarted: (job: TcJob) => void;
 }) {
   const [job, setJob] = useState<TcJob | null>(null);
@@ -721,6 +722,7 @@ function JobPanel({
     device_id: savedDevice(FIXED_KEY), device_password: "", unfixed_device_id: savedDevice(UNFIXED_KEY), unfixed_device_password: "",
     branch: panel.kind === "start" && panel.stage === "remove" ? (includedIn?.[0] ?? "") : "", target: "existing" as "existing" | "new",
     confirm_push: false, confirm_remove: false, name_mode: "generated" as "generated" | "custom", new_branch: "", reviewed: false, accept_gaps: false, skip_device_checks: false,
+    confirm_device_conflict: false,
   }));
   const logBox = useRef<HTMLPreElement>(null);
   const jobId = panel.kind === "job" ? panel.id : null;
@@ -817,10 +819,17 @@ function JobPanel({
   const stage = panel.kind === "start" ? panel.stage : job?.stage;
   const dt = panel.kind === "start" ? panel.dt : job?.dt;
   const openGaps = lastValidate?.status === "done" && !acceptedBy ? lastValidate.result.remaining ?? [] : [];
+  // A device already in use by another ticket's running/queued validate job — running a second
+  // job on the same physical device at the same time corrupts both.
+  const deviceConflicts = [
+    form.mode !== "unfixed" && form.device_id.trim() && busyDevices?.[form.device_id.trim()],
+    form.mode !== "fixed" && form.unfixed_device_id.trim() && busyDevices?.[form.unfixed_device_id.trim()],
+  ].filter((dt): dt is string => !!dt && (panel.kind !== "start" || dt !== panel.dt));
   const ready =
     panel.kind === "start" &&
     (panel.stage === "generate" || panel.stage === "regenerate" ||
       (panel.stage === "validate" && form.reviewed &&
+        (!deviceConflicts.length || form.confirm_device_conflict) &&
         (form.mode === "unfixed" || (form.device_id.trim() && form.device_password)) &&
         (form.mode === "fixed" || (form.unfixed_device_id.trim() && form.unfixed_device_password))) ||
       (panel.stage === "remove" && form.branch.trim() && form.confirm_remove) ||
@@ -978,7 +987,7 @@ function JobPanel({
                 {form.mode !== "unfixed" && (
                   <>
                     <Field label="Device ID (has the fix)" hint="Remembered in this browser, so you only retype it when it changes.">
-                      <input autoFocus className={INPUT} value={form.device_id} onChange={(e) => set({ device_id: e.target.value })} placeholder="e.g. 6603083402" />
+                      <input autoFocus className={INPUT} value={form.device_id} onChange={(e) => set({ device_id: e.target.value, confirm_device_conflict: false })} placeholder="e.g. 6603083402" />
                     </Field>
                     <Field label="Password of the device with the fix" hint="Used for this run only. Not saved in the database, the log or this browser.">
                       <input type="password" autoComplete="off" className={INPUT} value={form.device_password} onChange={(e) => set({ device_password: e.target.value })} />
@@ -988,12 +997,30 @@ function JobPanel({
                 {form.mode !== "fixed" && (
                   <>
                     <Field label="Device ID (without the fix)" hint="A device whose build predates the fix. If it already has the fix the testcase passes there and proves nothing.">
-                      <input autoFocus={form.mode === "unfixed"} className={INPUT} value={form.unfixed_device_id} onChange={(e) => set({ unfixed_device_id: e.target.value })} />
+                      <input autoFocus={form.mode === "unfixed"} className={INPUT} value={form.unfixed_device_id} onChange={(e) => set({ unfixed_device_id: e.target.value, confirm_device_conflict: false })} />
                     </Field>
                     <Field label="Password of the device without the fix" hint="Used for this run only. Not saved.">
                       <input type="password" autoComplete="off" className={INPUT} value={form.unfixed_device_password} onChange={(e) => set({ unfixed_device_password: e.target.value })} />
                     </Field>
                   </>
+                )}
+                {!!deviceConflicts.length && (
+                  <div className="rounded-lg bg-red-500/10 px-3 py-2 text-[12.5px] text-red-100 ring-1 ring-inset ring-red-500/25">
+                    <p className="mb-1 font-medium">Device already in use</p>
+                    <p className="leading-snug">
+                      {deviceConflicts.map((dt, i) => (
+                        <span key={dt}>{i > 0 && ", "}<span className="font-mono">{dt}</span></span>
+                      ))}{" "}
+                      {deviceConflicts.length === 1 ? "has" : "have"} a validate job running or queued on this
+                      device right now. Running another job on the same physical device at the same time will
+                      make both runs unreliable — stop that job first, or use a different device.
+                    </p>
+                    <label className="mt-1.5 flex items-start gap-2 text-red-100">
+                      <input type="checkbox" className="mt-0.5" checked={form.confirm_device_conflict}
+                        onChange={(e) => set({ confirm_device_conflict: e.target.checked })} />
+                      I understand and want to start anyway.
+                    </label>
+                  </div>
                 )}
                 <label className="flex items-start gap-2 text-[12.5px] text-gray-300">
                   <input type="checkbox" className="mt-0.5" checked={form.reviewed} onChange={(e) => set({ reviewed: e.target.checked })} />
@@ -1487,6 +1514,17 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
   }, [refreshStatuses]);
 
   const anyActive = useMemo(() => Object.values(jobs).some((m) => Object.values(m).some((j) => isActive(j))), [jobs]);
+  /** device id -> the other ticket whose validate job is using it right now (queued or running). */
+  const busyDevices = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const [dt, byStage] of Object.entries(jobs)) {
+      const v = byStage.validate;
+      if (!v || !isActive(v)) continue;
+      if (v.params.device_id) map[v.params.device_id] = dt;
+      if (v.params.unfixed_device_id) map[v.params.unfixed_device_id] = dt;
+    }
+    return map;
+  }, [jobs]);
   useEffect(() => {
     if (!tickets) return;
     refreshJobs();
@@ -2115,6 +2153,7 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
           includedIn={panel.kind === "start" ? runsList(field(panel.dt, "included_in_runs")) : undefined}
           prs={panel.kind === "start" ? prMap[panel.dt] : undefined}
           worker={worker}
+          busyDevices={busyDevices}
           onClose={() => setPanel(null)}
           onStarted={(job) => { setPanel({ kind: "job", id: job.id }); refreshJobs(); refreshStatuses(); }}
         />
