@@ -551,6 +551,11 @@ optional, and treat "passed static validation" as necessary but nowhere near suf
   reaching `PreCondition_1`. Only pass `-j` when the port check shows it's actually occupied.
 - Watch for a real completion marker, not a bare `Traceback` grep (harmless startup warnings can
   print one): `until grep -qE "status_document \{|did not finish in" "$LOG"; do sleep 5; done`.
+- **Always point `$LOG` at a path under `out/<ticket>/.dashboard/`, never `/tmp`.** If an attempt to
+  start `main.py` exits quickly or needs to be retried, that log is the only record of why — `/tmp`
+  logs get overwritten by the next attempt or lost once the job ends, so a repeated-retry problem
+  becomes undiagnosable after the fact. Keep each attempt's log (e.g. suffix it with an attempt
+  number) instead of reusing one filename.
 - **When it fails, diagnose which of three things actually happened before touching anything**:
   (a) a real regression in the code under test, (b) a defect in the generated test itself, or (c)
   a framework/environment interaction. All three have happened for real. Don't assume (a) just
@@ -679,6 +684,14 @@ Precondition: `out/<ticket>/TC_*.py` and `out/<ticket>/bug_analysis.json` exist.
 
 - **The human review of Step 6 has happened**: the dashboard shows the generated testcases and
   the person who pressed Validate confirmed they reviewed them. Proceed to Steps 7-10.
+- **If this run uses a separate throwaway worktree instead of the main `repos/nd_test_bot`
+  checkout** (e.g. because the testcase is already deployed on the branch) — a fresh worktree is
+  checked out clean from origin, so it does NOT carry whatever local, uncommitted, never-pushed
+  fixes exist only in the main checkout's working tree (e.g. IDMS credentials in
+  `Lib/apis/cloud_api.py` / `frequency_based_api.py`, or any other framework patch applied directly
+  to the main checkout). Before running anything in that worktree, diff those files between the
+  main checkout and the worktree and copy over any local difference. Never commit or push such a
+  difference.
 - **Device passwords come from the environment, not from a question**:
   `BUGREG_DEVICE_PASSWORD` for `device=`, `BUGREG_UNFIXED_DEVICE_PASSWORD` for
   `unfixed-device=`. They were typed in for this run, so they are current. Refer to them as
