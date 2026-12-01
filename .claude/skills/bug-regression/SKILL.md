@@ -556,6 +556,14 @@ optional, and treat "passed static validation" as necessary but nowhere near suf
   logs get overwritten by the next attempt or lost once the job ends, so a repeated-retry problem
   becomes undiagnosable after the fact. Keep each attempt's log (e.g. suffix it with an attempt
   number) instead of reusing one filename.
+- **Whenever you check on a run in progress, report it in plain words, not a raw grep/tail.** The
+  dashboard shows the person your tool calls and their `description`, and a bare command or a wall
+  of framework log lines reads as noise to them. Run
+  `python3 tools/validate_status.py <path to the device's TestAutomationPrints log> <TC order...>`
+  (the `-t` list you started the run with) and say the result as a short status line — e.g. "TC_5967
+  is running, currently at PostCondition_5" or "TC_5965 finished: Fail (19:32)" — every time you poll
+  progress, not only when you're done. Give every Bash call a `description` that names the actual
+  testcase/step too, not a generic "check status".
 - **When it fails, diagnose which of three things actually happened before touching anything**:
   (a) a real regression in the code under test, (b) a defect in the generated test itself, or (c)
   a framework/environment interaction. All three have happened for real. Don't assume (a) just
