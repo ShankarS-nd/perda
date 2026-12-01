@@ -1907,7 +1907,7 @@ def run_job(api: Api, args: argparse.Namespace, job: dict[str, Any]) -> None:
         try:
             time.sleep(FLUSH_SEC if alive else 0.5)
         except KeyboardInterrupt:      # stopping the worker must not leave claude running
-            kill_group(proc)
+            kill_group(proc, descendants(proc.pid))
             finish("cancelled", "", "The worker was stopped while the job was running.", {})
             raise
         while not lines.empty():
@@ -1919,7 +1919,10 @@ def run_job(api: Api, args: argparse.Namespace, job: dict[str, Any]) -> None:
             pending = ""
             if reply.get("cancel") and alive and not stopped:
                 stopped = "cancelled"
-                kill_group(proc)
+                # descendants() must run before claude dies: a backgrounded/disowned process (e.g. a
+                # detached `main.py` run against a device) leaves the process group and is reparented
+                # once its ancestor is gone, so it can no longer be found afterwards.
+                kill_group(proc, descendants(proc.pid))
         except (urllib.error.URLError, OSError):
             pass   # keep the text and send it with the next flush
         # claude said it is finished but the process is still there: something it started in the
@@ -1938,7 +1941,7 @@ def run_job(api: Api, args: argparse.Namespace, job: dict[str, Any]) -> None:
                 kill_group(proc, tree)
         if alive and not stopped and time.time() > deadline:
             stopped = "timeout"
-            kill_group(proc)
+            kill_group(proc, descendants(proc.pid))
         if not alive and lines.empty():
             break
 

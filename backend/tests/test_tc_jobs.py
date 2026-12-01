@@ -2,6 +2,8 @@
 import json
 import os
 import sys
+import threading
+import time
 
 import pytest
 
@@ -1434,6 +1436,53 @@ def test_claim_device_check_only_applies_to_validate_jobs():
     assert tj.claim("w1")["dt"] == "DT-50"                                   # validate, DEV1 now busy
     got = tj.claim("w2")
     assert got["dt"] == "DT-51"                                              # generate has no device, never blocked
+
+
+def test_cancel_also_kills_a_detached_grandchild_that_left_the_process_group(tmp_path, monkeypatch):
+    """A regression test for a real incident: a job's Bash tool ran `main.py` detached (setsid), so it
+    left claude's process group and `killpg` alone could not reach it. Cancelling must still stop it."""
+    import argparse
+    pidfile = tmp_path / "child.pid"
+    fake = tmp_path / "claude"
+    fake.write_text(
+        "#!/bin/sh\n"
+        f"setsid sh -c 'echo $$ > {pidfile}; sleep 50' &\n"
+        "while true; do sleep 1; done\n"
+    )
+    fake.chmod(0o755)
+    (tmp_path / "skill").mkdir()
+
+    class FakeApi:
+        worker = "w"
+
+        def post(self, path, body=None):
+            if path.endswith("/progress"):
+                return {"cancel": True}    # the dashboard asks for a cancel right away
+            return {}
+    monkeypatch.setattr(tw, "FLUSH_SEC", 0.2)
+    args = argparse.Namespace(project_root=tmp_path, skill_dir=tmp_path / "skill", claude=str(fake), model="sonnet",
+                              permission_mode="bypassPermissions", once=True)
+    job = {"id": "b" * 32, "dt": "DT-42", "stage": "generate", "params": {}, "secrets": {}}
+
+    thread = threading.Thread(target=tw.run_job, args=(FakeApi(), args, job), daemon=True)
+    thread.start()
+    for _ in range(50):                                        # wait for the detached child to actually start
+        if pidfile.exists():
+            break
+        time.sleep(0.1)
+    assert pidfile.exists(), "the fake detached child never started"
+    child_pid = int(pidfile.read_text().strip())
+    thread.join(timeout=15)
+    assert not thread.is_alive(), "run_job did not stop after the cancel"
+
+    for _ in range(30):                                         # give the SIGTERM a moment to land
+        try:
+            os.kill(child_pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    with pytest.raises(OSError):
+        os.kill(child_pid, 0)                                   # the detached child must be dead too
 
 
 def test_a_job_that_hits_the_usage_limit_fails_clearly_and_holds_the_queue(tmp_path, monkeypatch):
