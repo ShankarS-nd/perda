@@ -1403,6 +1403,39 @@ def test_a_holding_worker_stays_online_but_is_handed_no_job():
         conn.close()
 
 
+def test_claim_skips_a_validate_job_on_a_device_already_running_and_takes_the_next_one():
+    for dt in ("DT-40", "DT-41", "DT-42"):
+        tj.create_job(dt, "generate", {}, "Giri")
+        job = tj.claim("w1")
+        tj.finish(job["id"], "w1", "done", "generated", "ok", {})
+    tj.create_job("DT-40", "validate", {"device_id": "DEV001", "device_password": "p"}, "Giri")
+    tj.create_job("DT-41", "validate", {"device_id": "DEV001", "device_password": "p"}, "Giri")  # same device as DT-40
+    tj.create_job("DT-42", "validate", {"device_id": "DEV002", "device_password": "p"}, "Giri")  # different device
+
+    first = tj.claim("w1")
+    assert first["dt"] == "DT-40" and first["stage"] == "validate"            # DT-40's validate claimed, now running on DEV1
+
+    second = tj.claim("w2")                                                   # a second worker, same moment
+    assert second["dt"] == "DT-42"                                            # DT-41 (DEV1, busy) is skipped for DT-42 (DEV2, free)
+
+    assert tj.claim("w3") is None                                            # nothing left that isn't on a busy device
+
+    tj.finish(first["id"], "w1", "done", "yes", "ok", {})
+    third = tj.claim("w1")
+    assert third["dt"] == "DT-41"                                            # DEV1 freed up: DT-41's validate can run now
+
+
+def test_claim_device_check_only_applies_to_validate_jobs():
+    tj.create_job("DT-50", "generate", {}, "Giri")
+    job = tj.claim("w1")
+    tj.finish(job["id"], "w1", "done", "generated", "ok", {})
+    tj.create_job("DT-50", "validate", {"device_id": "DEV001", "device_password": "p"}, "Giri")
+    tj.create_job("DT-51", "generate", {}, "Giri")
+    assert tj.claim("w1")["dt"] == "DT-50"                                   # validate, DEV1 now busy
+    got = tj.claim("w2")
+    assert got["dt"] == "DT-51"                                              # generate has no device, never blocked
+
+
 def test_a_job_that_hits_the_usage_limit_fails_clearly_and_holds_the_queue(tmp_path, monkeypatch):
     import argparse
     fake = tmp_path / "claude"

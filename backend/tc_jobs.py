@@ -677,9 +677,23 @@ def claim(worker: str, project_root: str = "", hold: bool = False, note: str = "
             """,
             (worker, now, project_root[:300], note),
         )
-        row = None if hold else conn.execute(
-            "SELECT * FROM tc_jobs WHERE status = 'queued' ORDER BY created_at LIMIT 1"
-        ).fetchone()
+        row = None
+        if not hold:
+            # Two validate jobs on the same physical device at the same time corrupt both runs (with
+            # more than one worker now, this can really happen). Busy devices are those any currently
+            # running validate job is using; skip queued validate jobs on one of those and take the
+            # next queued job that isn't, instead of blocking entirely behind it.
+            busy_devices: set[str] = set()
+            for r in conn.execute("SELECT params_json FROM tc_jobs WHERE stage = 'validate' AND status = 'running'"):
+                p = json.loads(r["params_json"] or "{}")
+                busy_devices.update(d for d in (p.get("device_id"), p.get("unfixed_device_id")) if d)
+            for cand in conn.execute("SELECT * FROM tc_jobs WHERE status = 'queued' ORDER BY created_at"):
+                if cand["stage"] == "validate":
+                    p = json.loads(cand["params_json"] or "{}")
+                    if busy_devices & {d for d in (p.get("device_id"), p.get("unfixed_device_id")) if d}:
+                        continue
+                row = cand
+                break
         if row:
             conn.execute(
                 "UPDATE tc_jobs SET status = 'running', worker = ?, started_at = ?, heartbeat_at = ? WHERE id = ?",
