@@ -14,6 +14,7 @@ import BuildLog from "@/components/BuildLog";
 import ReleaseTickets from "@/components/ReleaseTickets";
 import ReleaseSync from "@/components/ReleaseSync";
 import RelayControl from "@/components/RelayControl";
+import ReleaseMail from "@/components/ReleaseMail";
 import ReleaseChecklist from "@/components/ReleaseChecklist";
 
 // ---------------------------------------------------------------------------
@@ -52,6 +53,7 @@ type Page =
   | "release-sync"
   | "relay-control"
   | "release-checklist"
+  | "release-mail"
   | "workflows"
   | "workflow-runs";
 
@@ -86,6 +88,7 @@ const PAGE_META: PageMeta[] = [
   { key: "release-tickets", label: "Release Tickets", description: "Jira tickets of a release with their test coverage", icon: ReleaseTicketsIcon, section: "Core" },
   { key: "release-sync", label: "Release Notes Sync", description: "Prepare test results and change log for the release notes", icon: ReleaseTicketsIcon, section: "Core" },
   { key: "release-checklist", label: "Release Checklist", description: "Live sign-off of release reports per platform", icon: ChecklistIcon, section: "Core" },
+  { key: "release-mail", label: "Release Mail", description: "Preview and send the Test Automation go-ahead mail", icon: MailIcon, section: "Core" },
   { key: "relay-control", label: "Relay Control", description: "Check and recover bench relays and Pis (relayctl)", icon: RelayIcon, section: "Core" },
 ];
 
@@ -503,6 +506,15 @@ export default function Home() {
             collapsed={sidebarCollapsed}
           />
 
+          {/* Release Mail */}
+          <SidebarItem
+            label="Release Mail"
+            icon={<MailIcon />}
+            active={activePage === "release-mail"}
+            onClick={() => navigateTo("release-mail")}
+            collapsed={sidebarCollapsed}
+          />
+
           {/* Relay Control */}
           <SidebarItem
             label="Relay Control"
@@ -728,6 +740,7 @@ export default function Home() {
                 {activePage === "release-tickets" && <ReleaseTickets />}
                 {activePage === "release-sync" && <ReleaseSync />}
                 {activePage === "release-checklist" && <ReleaseChecklist />}
+                {activePage === "release-mail" && <ReleaseMail />}
                 {activePage === "relay-control" && <RelayControl />}
                 {activePage === "workflows" && <WorkflowBuilder />}
                 {activePage === "workflow-runs" && <WorkflowExecution />}
@@ -1278,6 +1291,14 @@ function ChecklistIcon() {
   return (
     <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  );
+}
+
+function MailIcon() {
+  return (
+    <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
     </svg>
   );
 }

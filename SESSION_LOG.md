@@ -8,6 +8,90 @@ and the corrections made along the way. Newest session first. Keep entries short
 
 ---
 
+## 2026-12-07 — Release Mail: pick which build the mail shows; D430 US, D450 IN, D215 IN (LIVE on dta_server since the user's restart at 16:32 IST; NOT committed)
+**Why:** the mail always used the latest nightly build of the RC. The owner wants to choose, per platform, which build is shown, with the other runs of the RC staying as the multiple-runs (stability) check; and more platforms.
+**Built:** `release_mail.rc_runs()` (the last `RUNS_WINDOW`=4 runs, shared), `list_builds()` + `POST /release-mail/builds` (per platform: build #, time IST, pass rate, passed/executed; no report calls), `analyse(..., picks)` / `build_simple(..., picks)` / `make_preview(..., builds=)` and `builds: {label: build number}` on `POST /release-mail/preview`:
+the chosen build becomes the headline (pass rate, comparisons with the previous RC / release, keep %, unknown failures, tables), the other offered runs stay as the stability set; a build outside the offered runs is refused with a message.
+Tab: a "Which build should the mail show?" panel appears once release, RC and platforms are valid (latest preselected); Preview waits for it; changing a pick marks the preview stale. New platforms in `release_mail_config.PLATFORM_TABLE`: D430 US = BAGHEERA2_NA / B2_US, D450 IN = BAGHEERA3_IN / B3_IN, D215 IN = KRAIT2_IN / K2_IN (D430 = B2 per rc_comparison and release_sync).
+**Verified:** 227 backend tests pass, tsc clean. Live data 6.17 rc.2: picker lists runs for all 7 platforms; D210 UK shows 93.6% with the latest build #85 and 89.2% with #82 picked (checks recomputed); a build not on offer gives a 422; in headless Chrome the panel, preselection, Preview, and the stale warning after changing a pick all worked.
+**Not verified / open:** previews of the 3 new platforms work, but the comparison with 6.16.rc.6 was skipped (warning, shows n/a) for D430 US and D215 IN because the report for that old build could not be fetched. Baselines (previous RC and release) are still the final build of each; only the headline build is pickable. "Draft with Claude" still works from the release's tickets, not from the picked builds. The stability check (the last 4 runs) is the existing logic; when an older RC than the latest is previewed it slices the series of the latest RC (existing behaviour of the reference script, not changed).
+**Deploy (2026-12-07):** server files had matched the last deploy; staged, parse-checked and smoke-tested on the server's Python 3.10 with live data (picker for all 7 platforms) BEFORE replacing anything; backups `*.bak-before-picker` and `.next.bak-before-picker`; frontend built (node 18, no errors). `sudo` needs a password, so the user runs `sudo systemctl restart perda-backend perda-frontend`. No tc_jobs were active.
+**Live check (16:32 IST, after the user's restart):** config shows all 7 platforms; picker works; real preview 6.17 rc.3 D450 US: latest build #123 = 95.9%, pick #112 = 92.3% (Needs review: stability fails). Nothing was sent.
+**Draft with Claude on the server (fixed 2026-12-07, owner chose option 1):** it failed because the backend service has no Claude login; the tc worker uses `CLAUDE_CODE_OAUTH_TOKEN` from `~/.config/perda-tc-worker.env`. `release_mail._claude_env()` now reads ONLY that one variable from that file (`CLAUDE_TOKEN_FILE` in `release_mail_config.py`) at draft time and gives it to the `claude` command alone (not added to the backend's own environment, never logged or shown; the backend's own login wins if it ever has one; a missing file is harmless). Nothing was copied into the backend `.env`.
+231 backend tests pass (4 new). Staged, parse-checked on the server's Python 3.10 and a REAL draft run there before replacing the files (6 items from 23 tickets for 6.17 rc.3). Backups `release_mail*.py.bak-before-claude-login`. The backend needs `sudo systemctl restart perda-backend` to load it (user).
+Server Python is 3.10: avoid 3.12-only syntax (nested same-type quotes in f-strings) when deploying.
+Test tooling note: the headless Chrome helper needs `Emulation.setFocusEmulationEnabled`, otherwise page transitions never finish.
+
+---
+
+## 2026-12-03 — Release Mail: deployed to dta_server (files + frontend build; services NOT yet restarted by me) and Dark/Light preview toggle
+**Deploy:** copied `release_mail.py`, `release_mail_config.py`, `main.py`, `tests/test_release_mail.py`, `release_mail_data/`, `ReleaseMail.tsx`, `page.tsx` to `~/perda` (user `dta_server@172.16.23.15`); server `main.py`/`page.tsx` already equalled local minus this feature, so nothing else rode along. Backups `*.bak-before-release-mail`, `.next.bak-before-release-mail`. Frontend built there (node 18, no errors).
+Server Python is 3.10: one f-string from the reference script used 3.12 syntax and would have stopped the backend; rewritten (output identical to the reference script on that day's data). Backend service PATH has no nvm, so `RELEASE_MAIL_CLAUDE=<nvm claude>` was added to the server backend `.env` and the draft call adds the CLI's folder to PATH. `sudo` needs a password, so the user must run `sudo systemctl restart perda-backend perda-frontend`. No tc_jobs were active.
+**Preview toggle (localhost only, NOT deployed):** the mail preview now starts Dark (the page is dark) with a Dark/Light switch; it sets the iframe `color-scheme`, and the mail's own `color-scheme: light dark` meta makes text/borders follow it. Checked in headless Chrome. It is a browser-style simulation: real Outlook/Gmail dark mode is still unverified.
+**Light-mode fix (deployed with the toggle and loader: ReleaseMail.tsx copied to dta_server, frontend built, `perda-frontend` restart pending from the user; backups `ReleaseMail.tsx.bak-before-toggle`, `.next.bak-before-toggle`):** with a dark system theme, Light showed black text on a see-through dark frame (the mail says "light dark", so the browser followed the system theme, and the frame was transparent). Fix in `ReleaseMail.tsx`: `forceScheme()` swaps the mail's colour-scheme meta for the chosen one in the PREVIEW only (the sent mail is unchanged) and the iframe gets an explicit background (white / #0e1015). Checked in headless Chrome for all 4 combinations of system theme x toggle.
+**Loader (localhost only, NOT deployed):** while Preview/Rebuild builds, the tab shows a spinner, a running seconds counter and a "still working" banner (text changes after 20 s); Draft and Send buttons also show a spinner (Draft with its seconds). tsc clean; not yet looked at in a browser.
+
+---
+
+## 2026-12-03 — Release Mail: sender address must exist (localhost only; NOT committed, NOT deployed)
+**Why:** the gate only checked the format, so any `made.up@netradyne.com` was accepted.
+**Built:** `release_mail.sender_known()` accepts an address only if Jira has an active human account with that exact e-mail (or a single active account whose e-mail is hidden), or Jenkins has a user of that id (`/user/<email>`).
+Used by `GET /release-mail/sender` and, server-side, by `make_preview` (so skipping the gate does not bypass it); the tab re-checks a remembered sender on load. Positive answers cached 6 h; "directories did not answer" is a separate message and is NOT accepted.
+**Verified:** 222 backend tests pass (8 new, directories mocked); tsc clean; live: a made-up address is refused by /sender and by /preview, a non-netradyne one refused by format.
+**Not verified:** the positive path with a real address against the live Jira/Jenkins (the tool blocked me from sending a real address while probing; the user tries it in the browser). If Jira hides e-mails AND the person never logged in to Jenkins, they would be refused.
+**Limit:** this proves the address exists, not that the person typing it owns it (no login on the dashboard).
+
+---
+
+## 2026-12-03 — Release Mail: "Draft with Claude" for the Before/Now highlights (localhost only; NOT committed, NOT deployed)
+**Why:** without typed highlights or a saved file the mail fell back to the first 10 raw ticket titles (internal items like "unification" on top). User chose: draft automatically, review in the tab, same Claude route as the tc worker.
+**Built:** `release_mail.draft_highlights()` (feature tickets via /release-tickets + merged PR titles via /release-tickets/prs, then `claude -p --tools "" --model sonnet --output-format json`, run in an empty temp dir; `parse_draft` keeps only listed ticket keys), `POST /release-mail/draft-highlights`, "Draft with Claude" button in the tab, settings in `release_mail_config.py` (model, count 6, timeout, max tickets).
+**Behaviour:** the draft only fills the editable highlights list; it enters the mail only when Preview is pressed, so the owner reviews every row. Where the tickets do not state the old behaviour the Before is "Not described in the ticket" (never guessed) and the tab lists those keys. Uses only ticket titles + PR titles (no Jira descriptions yet).
+**Verified:** 214 backend tests pass; tsc clean; real call for 6.17 rc.3 returned 6 items in ~8 s, 4 of them with "Not described in the ticket".
+**Not verified:** the button in a browser; quality of drafts for other releases; drafts are not saved for later RCs (type/keep them per mail).
+
+---
+
+## 2026-12-03 — Release Mail: "Needs your review" panel with optional waiver (localhost only; NOT committed, NOT deployed)
+**Built:** `build_simple(..., waive_checks)` / `make_preview(..., waive_checks)` in `backend/release_mail.py`; `waive_checks: list[str]` on `POST /release-mail/preview`; panel + two buttons + Accepted pill + confirm-dialog text in `frontend/components/ReleaseMail.tsx`.
+**Behaviour:** Preview always starts with no waiver. If checks fail, the tab lists only them and asks "Can we ignore these items...?". Yes rebuilds the mail as Go-Ahead (subject [GO], banner, Release Information); waived rows show an amber "Accepted" pill (never "Yes") and a line "Accepted by <name> despite not meeting: ...". Names are validated against checks that actually failed (non-failed or non-blocking names -> 422). A partial waiver stays Needs review. Waiver exists only in that preview; pressing Preview or changing any input drops it. Send is unchanged (preview_id, confirm, @netradyne.com only); the confirm dialog adds "Go-Ahead with N accepted review items". Thresholds untouched.
+**Verified:** 211 backend tests pass (11 new: 6 waiver tests incl. sent == previewed), tsc clean. Live 6.17 rc.2 D210 UK: Needs review with the 4 expected failed checks; waiving them gave [GO] with 4 Accepted rows; waiving a passing check gave 422. One real send of the waived mail to s.shankar@netradyne.com only (Jenkins queued, HTTP 201).
+**Not verified:** the panel/buttons clicked in a browser (only API + tsc); dark mode in real Outlook; delivery/look of the sent mail.
+
+---
+
+## 2026-12-03 — Release Mail tab (built and tested on localhost; NOT committed, NOT deployed)
+**Goal:** a tab that previews the Test Automation go-ahead mail from live Perda data and sends it through Jenkins `Build_Report_Mailer`.
+**Built:** `backend/release_mail.py` (port of `analyse()` + `build_simple()` from `release_mail/make_release_mail.py`), `backend/release_mail_config.py`
+(all thresholds, platforms, mailer URL in one place; `CRITERIA_APPROVED=False`, `RUN_MIN_ENFORCED=True`), `backend/release_mail_data/highlights_6.17.rc.3.json`,
+endpoints `GET /release-mail/config|sender`, `POST /release-mail/preview|send` in `main.py`, `frontend/components/ReleaseMail.tsx` + sidebar entry, `backend/tests/test_release_mail.py` (29 tests).
+**Decisions (user):** credentials = existing `JENKINS_USER` / `JENKINS_TOKEN` from `backend/.env`; a sender-address gate (must be @netradyne.com) comes before any input, the
+sign-off name is derived from it (`s.shankar` -> "S Shankar") and is editable; sender is remembered in the browser (Change sender link).
+**Behaviour:** Preview stores the mail server-side (48 h) and Send takes `preview_id`, so what is sent is exactly what was previewed. Server refuses non-@netradyne.com,
+needs `confirm`, and needs `acknowledge_review` when the verdict is Needs review. Reports are fetched one at a time (>=3 s apart, 4 retries), cached on disk in `backend/cache/release_mail`
+(key includes the report URLs because build numbers repeat across Jenkins jobs); a cached report never waits for the lock. Times in IST.
+**Verified:** 204 backend tests pass; tsc clean. Live data, port vs reference script, diffed byte for byte: identical for 6.17 rc.3 (1 and 2 platforms), 6.17 rc.1, rc.2 (2 and 4 platforms), 6.16 rc.1 (failing, REVIEW),
+6.16 rc.6 D210 UK, 6.15 rc.2 (no baseline, D450 left out with a warning). In a headless Chrome the gate, validation, preview, confirm dialog (full recipient list) and stale-preview lock worked.
+One real send to s.shankar@netradyne.com only: Jenkins queued it (HTTP 201) and the build finished SUCCESS (Build_Report_Mailer #22).
+**Not verified:** dark mode in the real Outlook; whether the mail arrived and how it looks in Outlook; the confirm -> result screen in the browser (the screenshot step hung, so the send was done through the API);
+Needs-review acknowledge checkbox in the browser (covered by backend tests only); D210 US report code K1_US (inferred); the whole thing on dta_server.
+**Gotchas / open items:** saved 6.17 rc.3 highlights ("Before" sentences inferred from titles) are used when none are typed; the preview says so. 98% "applicable tests ran" bar is a hard check pending the owner's decision.
+Sender shows as "Device Alfred". Jenkins TLS is not verified (same as the rest of the backend). Local test servers were left running on ports 8001 (backend) and 3001 (next dev).
+Deploy later: rsync, restart backend (check `tc_jobs` for active jobs first), rebuild frontend.
+
+---
+
+## 2026-11-26 — dta_server clean-up of ~/perda and ~/shankar
+- Rule from the user: nothing related to the live setup may be deleted. Kept: backend `cache/scrjs` (31G) and `device_logs_output`
+  (416G, read by the live backend), `__pycache__`, venvs, `repos`, `nd_test_bot` + all its worktrees, `relay_recovery`, `ndengine_*`.
+- Removed (~23 GB freed): perda stale `.next.bak-*`, `*.py.bak-*`, 4 old `perda.db.bak-*` (kept `-before-claude-stages`, `-before-merge-…`);
+  shankar `analysis*`, `rep18-54`, old logs, one-off scripts, old copies. Checked first: no worktree, process, cron or service uses them.
+- Services (backend, frontend, tc-worker) still active afterwards. Not touched: anything modified in the last 14 days.
+- Follow-up, usage-based: file atimes are useless on that server (a scan reads everything daily), so use the backend journal
+  (`journalctl -u perda-backend`, ~90 d) as the usage evidence. `cache/scrjs` is in use (RC comparison reads it; confidence builds never
+  re-fetch from Jenkins) -> kept. `device_logs_output`: deleted the 135 device/date folders that were neither viewed in the journal
+  nor downloaded in 30 days (~204 GB); re-downloadable from S3 with the page's Download button.
+
 ## 2026-11-22 — Details tab per ticket; PR badges; moved jobs to the server (live on dta_server)
 - **Live setup:** backend/frontend on `dta_server` (`~/perda`, systemd `perda-backend`/`perda-frontend`), the worker runs there too as a
   user service `perda-tc-worker` (project `~/TA_Utility`, token from the server `.env`, linger on). Data merged from the tested copy.
