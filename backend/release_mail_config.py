@@ -58,4 +58,9 @@ CLAUDE_TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 DRAFT_TIMEOUT_SEC = 300
 DRAFT_COUNT = 6           # items asked for (the tab lets the owner add or remove)
 DRAFT_MAX_TICKETS = 150   # non-bug tickets sent to the model
+ANALYSIS_MAX_TICKETS = 150  # release tickets listed in the analysis prompt as context (all of them in practice)
+ANALYSIS_TICKET_CHARS = 70
+# what the pasted analysis prompt tells the other Claude session about reaching Jenkins and the dashboard (names only, never a token)
+ANALYSIS_JENKINS_USER = os.environ.get("RELEASE_MAIL_ANALYSIS_JENKINS_USER", "s.shankar@netradyne.com")
+ANALYSIS_DASHBOARD_URL = os.environ.get("RELEASE_MAIL_ANALYSIS_DASHBOARD_URL", "http://172.16.23.15:8000")
 NOT_STATED = "Not described in the ticket"

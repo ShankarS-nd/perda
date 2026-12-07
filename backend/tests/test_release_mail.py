@@ -579,3 +579,84 @@ def test_failure_message_never_contains_the_token(token_file, monkeypatch, caplo
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: R())
     with pytest.raises(rm.ReleaseMailError) as e: rm.draft_highlights("6.17", "rc.3")
     assert "file-token-123" not in str(e.value) and "file-token-123" not in caplog.text
+
+
+# ---------------------------------------------------------------- analysis prompt for the Review items
+def test_analysis_prompt_lists_review_items_with_report_links(fake):
+    res = failing(fake)
+    p = res["analysis_prompt"]
+    assert p and res["version"] in p
+    for name in res["failed"]: assert name in p                       # every Review item is named
+    assert "Report: " in p and "http" in p                            # report links are in the prompt
+    assert "IGNORE or TAKE SERIOUSLY" in p and "analysis only" in p
+    met = [c["check"] for c in res["checks"] if c["met"]]
+    for name in met: assert f"\n{name}" not in p.split("Review items to analyse")[1].split("Checks already met")[0]
+
+
+def test_analysis_prompt_is_empty_when_nothing_needs_review(fake):
+    two_platform_state(fake)
+    res = rm.build_simple("6.17", "rc.3", P1, None, "X")
+    assert res["go"] is True and res["analysis_prompt"] == ""
+
+
+def test_analysis_prompt_has_no_secrets_or_addresses(fake, monkeypatch):
+    monkeypatch.setenv("JENKINS_TOKEN", "do-not-pass-me")
+    p = failing(fake)["analysis_prompt"]
+    assert "do-not-pass-me" not in p
+    assert set(__import__("re").findall(r"[\w.+-]+@[\w.-]+", p)) == {rm.C.ANALYSIS_JENKINS_USER}   # only the Jenkins user named in the config, no recipients
+    assert "JENKINS_CREDENTIALS" in p and "JENKINS_TOKEN" in p          # variable NAMES only
+
+
+def test_every_review_item_gets_a_specific_hint_and_its_failing_platforms(fake):
+    res = failing(fake)
+    p = res["analysis_prompt"]
+    assert "Find the cause and say whether it matters" not in p        # no item falls back to the generic hint
+    for c in res["checks"]:
+        if not c["met"] and c["blocks"] and c["check"] != "All release tickets resolved or integrated":
+            assert c["misses"], c["check"]                           # per-platform misses are known
+            assert "Misses on: " + "  |  ".join(c["misses"]) in p
+
+
+def test_rc_passes_still_pass_hint_is_matched():
+    names = ["rc.2 passes still pass (95% or more)", "Unknown failures not higher than rc.2", "Applicable tests were run (98% or more)"]
+    for n in names: assert any(k in n for k, _ in rm._HINTS)
+    assert next(h for k, h in rm._HINTS if k in names[0]).startswith("Find the tests that passed")
+
+
+def test_analysis_prompt_has_context_and_honest_caveats(fake):
+    p = failing(fake)["analysis_prompt"]
+    assert "If you cannot open or fetch one, say so" in p
+    assert "PROPOSED, not approved" in p
+    assert "Everything in this release" in p
+    assert "chosen by the owner" in p
+
+
+def test_questions_asked_twice_are_merged_into_one_item(fake):
+    res = failing(fake)
+    names = [c["check"] for c in res["checks"] if not c["met"] and c["blocks"]]
+    items = rm._items([c for c in res["checks"] if not c["met"] and c["blocks"]])
+    flat = [c["check"] for members, _ in items for c in members]
+    assert sorted(flat) == sorted(names)                                # nothing lost, nothing repeated
+    hints = [h for _, h in items]
+    assert len(hints) == len(set(hints))                                # no two items share the same instruction
+    for members, _ in items:                                            # the two overlapping pairs never end up in different items
+        for keys in (("No drop compared with the previous RC", "passes still pass"), ("Stable across", "Every nightly run is")):
+            hit = [any(k in c["check"] for k in keys) for c in members]
+            if any(hit): assert all(any(k in c["check"] for k in keys) for c in members) or len(members) == 1
+
+
+def test_merged_items_appear_once_in_the_prompt(fake):
+    p = failing(fake)["analysis_prompt"]
+    assert p.count("analysed once") <= 2
+    assert p.count("Open each nightly run ONCE") <= 1 and p.count("Compare the two reports ONCE") <= 1
+
+
+def test_prompt_explains_how_to_read_reports_without_a_token(fake):
+    p = failing(fake)["analysis_prompt"]
+    assert "How to read the reports" in p and "/test-report-summary" in p and "3 seconds apart" in p
+    assert "Never print, log or paste the token" in p
+
+
+def test_all_release_tickets_are_listed_not_a_truncated_subset(fake):
+    p = failing(fake)["analysis_prompt"]
+    assert "more; the dashboard lists them" not in p                    # the whole list fits the cap

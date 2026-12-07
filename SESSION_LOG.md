@@ -8,6 +8,16 @@ and the corrections made along the way. Newest session first. Keep entries short
 
 ---
 
+## 2026-12-07 — Release Mail: "Analyse the Review items" prompt at the end of the tab (localhost only; NOT committed, NOT deployed)
+**Why:** before deciding to ignore or act on Review items, the owner wants a real analysis in another Claude session, with the report links in the prompt.
+**Built:** `analysis_prompt()` in `backend/release_mail.py` (returned by every preview as `analysis_prompt`, empty when nothing needs review). It names each Review item with its per-platform result and a "look at" hint, lists the chosen build, the other nightly runs, the previous RC and previous release with their report links, lists open tickets, notes the checks already met, and asks for reason + IGNORE/TAKE SERIOUSLY + next step + an overall call. Links and numbers only: no credentials, no addresses. New last section in `ReleaseMail.tsx` (read-only box, Copy prompt). It sends nothing and is rebuilt on every Preview.
+**Corrected after review:** hint matching is by substring (item "rc.2 passes still pass" had fallen to the generic hint); each item now says "Misses on" which platforms fail it; release ticket titles added as context (cap `ANALYSIS_MAX_TICKETS`=40); prompt says to report an unopenable link and that the limits are proposed.
+**Second review round:** checks that ask the same question are merged into one item (previous-RC drop + still-pass; stable + every-run); full ticket list instead of a cut-off one; "How to read the reports" section (Jenkins user from config `ANALYSIS_JENKINS_USER`, token named only as JENKINS_CREDENTIALS / JENKINS_TOKEN, plus the `/test-report-summary` call with the 3 s rule); previous-release report link and a note when the dashboard could not compare it (D430 US). Real `.env` names are JENKINS_USER / JENKINS_TOKEN.
+**Result:** 241 backend tests pass (10 new); `tsc` clean; real prompt generated from live 6.17 rc.3 (D210 US #118, D210 UK #120, D430 US #127, via the server's data API). Not yet clicked through in a browser. Local backend cannot fetch old reports (S3 400), so use the server's API or the deployed tab for live checks.
+**Open:** the prompt is a starting point; wording of the "look at" hints is mine and can be tuned.
+
+---
+
 ## 2026-12-07 — Release Mail: pick which build the mail shows; D430 US, D450 IN, D215 IN (LIVE on dta_server since the user's restart at 16:32 IST; NOT committed)
 **Why:** the mail always used the latest nightly build of the RC. The owner wants to choose, per platform, which build is shown, with the other runs of the RC staying as the multiple-runs (stability) check; and more platforms.
 **Built:** `release_mail.rc_runs()` (the last `RUNS_WINDOW`=4 runs, shared), `list_builds()` + `POST /release-mail/builds` (per platform: build #, time IST, pass rate, passed/executed; no report calls), `analyse(..., picks)` / `build_simple(..., picks)` / `make_preview(..., builds=)` and `builds: {label: build number}` on `POST /release-mail/preview`:

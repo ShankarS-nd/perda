@@ -15,6 +15,7 @@ interface Preview {
   go: boolean;
   verdict: string;
   checks: Check[];
+  analysis_prompt: string;
   failed: string[];
   accepted: string[];
   warnings: string[];
@@ -25,6 +26,34 @@ interface Preview {
   platforms: { label: string; pass_pct: number; build_number: number; built_at_ist: string; nightly_runs: number }[];
   thresholds: { approved: boolean };
 }
+/** Last section of the tab: a ready-to-paste prompt (with the report links) that asks another Claude session to explain each Review item. */
+function AnalysisPrompt({ prompt, count }: { prompt: string; count: number }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(prompt); }
+    catch { const t = document.getElementById("analysis-prompt") as HTMLTextAreaElement | null; t?.select(); document.execCommand("copy"); }
+    setCopied(true); setTimeout(() => setCopied(false), 2000);
+  };
+  return (
+    <section className="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-4" aria-label="Analysis prompt">
+      <div>
+        <h3 className="text-sm font-semibold text-gray-100">Analyse the Review items</h3>
+        <p className="mt-1 text-xs text-gray-400">
+          {prompt
+            ? `Paste this into a Claude session. It asks for the reason behind each of the ${count} Review item${count === 1 ? "" : "s"}, using the report links, and whether to ignore it or take it seriously before release. It is rebuilt with every Preview and sends nothing.`
+            : "Every check is met, so there is nothing to analyse for this preview."}
+        </p>
+      </div>
+      {prompt && (
+        <>
+          <textarea id="analysis-prompt" readOnly value={prompt} rows={16} className="w-full rounded-lg border border-white/10 bg-gray-950 p-3 font-mono text-xs text-gray-200" />
+          <button onClick={copy} className={`${BTN} border border-indigo-500/50 text-indigo-200 hover:bg-indigo-500/10`}>{copied ? "Copied" : "Copy prompt"}</button>
+        </>
+      )}
+    </section>
+  );
+}
+
 interface SendResult { status: "queued" | "failed"; recipients: string[]; detail: string; sent_at_ist: string; verdict: string; subject: string }
 interface RunInfo { build_number: number; built_at_ist: string; pass_pct: number; passed: number; executed: number; latest: boolean }
 interface Config { platforms: string[]; default_platforms: string[]; max_highlights: number }
@@ -501,6 +530,8 @@ function Composer({ sender, config, onChangeSender, onRename }: { sender: Sender
               <div className="mt-1 break-words">{result.status === "queued" ? "Addressed to" : "Not sent to"}: {result.recipients.join(", ")}</div>
             </div>
           )}
+
+          <AnalysisPrompt prompt={preview.analysis_prompt} count={preview.failed.length} />
         </div>
       )}
 

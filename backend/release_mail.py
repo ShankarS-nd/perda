@@ -244,7 +244,7 @@ def analyse(release, rc, platforms, warns, picks=None):
             base, rel_extra = rel, None
         else:
             rel_extra = rel
-        a = dict(label=label, cur=runs[0], runs=runs, series=mine[-12:], base=base, rel=rel_extra,
+        a = dict(label=label, pcode=pcode, rel_build=pb, rel_label=(f"{prev_release}.{prc}" if pb else None), cur=runs[0], runs=runs, series=mine[-12:], base=base, rel=rel_extra,
                  prev_rc=base["label"] if base else None, rc_latest=collections.OrderedDict(sorted(latest.items(), key=lambda kv: int(kv[0].split(".")[1]))[-3:]))
         c0 = runs[0]
         dv = c0.get("devices", [])
@@ -456,6 +456,100 @@ def h_(t): return f'<h3 style="margin:26px 0 10px;font-size:18px">{t}</h3>'
 def plain(s):
     return html.unescape(re.sub(r"<[^>]+>", "", str(s))).replace("\xa0", " ").strip()
 
+# ---------------------------------------------------------------- analysis prompt (for a separate Claude session)
+_HINTS = (
+    ("Pass rate is", "Find which test areas or services lose the most passes on each platform and whether the failures are known or unknown. Say if one area explains most of the gap."),
+    ("No drop compared with the previous RC", "Compare the two reports. List what now fails that passed before (grouped by area/cause) and say whether each group is a real product regression, a flaky test, or a device/environment problem."),
+    ("No drop compared with the previous release", "Compare against the previous release report. Say whether the difference is a real regression or noise (device, environment, test changes)."),
+    ("No drop compared with", "Compare the two reports. List what now fails that passed before (grouped by area/cause) and say whether each group is a real regression, flaky, or environmental."),
+    ("Stable across", "Open each nightly run and find the run(s) that differ. Say whether the swing comes from the product, from flaky tests, or from device/infrastructure problems."),
+    ("Stability", "Only one run exists, so say what can and cannot be concluded from it."),
+    ("Every nightly run is", "Find which run(s) fell below the limit and why (device offline, setup failure, a broken build, or a genuine product issue)."),
+    ("passes still pass", "Find the tests that passed in the previous RC and fail now. Group them by cause and say which look like real regressions and which are flaky."),
+    ("Applicable tests were run", "Find why tests were not executed (device offline, timeout, skipped dependency, setup error) and whether any important area is left untested."),
+    ("All release tickets", "For each open ticket say what is left and whether it can affect this release."),
+    ("Unknown failures not higher", "Classify the unknown failures: how many are new, which are the same as before, which areas they sit in, and whether they look like product bugs or noise."),
+)
+
+
+# checks that ask the same question are analysed once, in one item
+_GROUPS = (
+    (("No drop compared with the previous RC", "passes still pass"),
+     "Compare the two reports ONCE for all the checks in this item: list what now fails that passed before, grouped by area or cause, and say for each group whether it is a real product regression, a flaky test, or a device/environment problem. Use that one list to answer every check here (the drop in pass rate and the share of old passes that still pass)."),
+    (("Stable across", "Stability", "Every nightly run is"),
+     "Open each nightly run ONCE and find the run(s) that dipped or differ from the others. Say why (device offline, setup failure, a broken build, flaky tests, or a genuine product issue). One explanation covers every check in this item."),
+)
+
+
+def _hint(name):
+    return next((h for k, h in _HINTS if k in name), "Find the cause and say whether it matters for the release.")
+
+
+def _items(bad):
+    """Review items for the prompt: failed checks that share a question are merged into one item. Returns [(checks, hint)]."""
+    items, seen = [], set()
+    for c in bad:
+        if c["check"] in seen: continue
+        grp = next((g for g in _GROUPS if any(k in c["check"] for k in g[0])), None)
+        members = [x for x in bad if grp and any(k in x["check"] for k in grp[0])] if grp else [c]
+        seen.update(x["check"] for x in members)
+        items.append((members, grp[1] if grp and len(members) > 1 else _hint(c["check"])))
+    return items
+
+
+def _how_to_read():
+    return ["How to read the reports:",
+            f"1. Jenkins report pages: HTTP basic auth with user {C.ANALYSIS_JENKINS_USER} and the Jenkins token as the password. The token is in the environment variable JENKINS_CREDENTIALS, or JENKINS_TOKEN in the Perda project's backend/.env (JENKINS_USER there holds the user name). For example: curl -sk -u \"{C.ANALYSIS_JENKINS_USER}:$JENKINS_TOKEN\" <report link>. Never print, log or paste the token or any other credential.",
+            f"2. Test-by-test comparison (easier than reading the pages): POST {C.ANALYSIS_DASHBOARD_URL}/test-report-summary with JSON {{\"rc1\":\"base\",\"rc2\":\"run\",\"platform\":\"<code>\",\"rc1_url\":\"<older report link>\",\"rc2_url\":\"<newer report link>\"}}. The response lists, per service, the tests in pass / known_fail / unknown_fail / ne for the newer build (<category>_by_service) and for the older build (rc1_<category>_by_service). Make these calls one at a time, about 3 seconds apart (bursts get redirected), and retry once if one fails. It can take a minute."]
+
+
+def analysis_prompt(ver, rows, checks, open_t, tickets=()):
+    """A ready-to-paste prompt for another Claude session: what to analyse, for which Review items and platforms, with the report links
+    and how to read them. Links, numbers and the NAMES of the credential variables only: never a token or a recipient address.
+    Empty when nothing needs review."""
+    bad = [c for c in checks if not c["met"] and c["blocks"]]
+    if not bad: return ""
+    L = [f"Analyse the Review items in the Test Automation sign-off for {ver}. The goal is to decide, for each item, whether it can be ignored for the release or must be taken seriously.", "",
+         "Platforms, builds and reports (read each report; do not guess). If you cannot open or fetch one, say so for that item instead of guessing:"]
+    for r in rows:
+        a = r["a"]; cur = a["cur"]
+        newer = [x for x in a["runs"][1:] if x["built_at"] > cur["built_at"]]
+        L.append(f'- {a["label"]} (platform code {a["pcode"]}): the build shown in the mail is #{cur["build_number"]} ({r["pct"]:.1f}%, {to_ist(cur.get("built_at"))}), chosen by the owner' + (" although newer runs exist" if newer else "") + f'. Report: {cur["report_url"]}')
+        if len(a["runs"]) > 1:
+            L.append("  Other nightly runs of this RC: " + "; ".join(f'#{x["build_number"]} {pr(x):.1f}% {x["report_url"]}' for x in a["runs"][1:]))
+        if r["b"]: L.append(f'  Previous {r["b"]["label"]}: #{r["b"]["build"]["build_number"]} ({r["b"]["pct"]:.1f}%). Report: {r["b"]["build"]["report_url"]}')
+        if r["rel"]: L.append(f'  Previous release {r["rel"]["label"]}: #{r["rel"]["build"]["build_number"]} ({r["rel"]["pct"]:.1f}%). Report: {r["rel"]["build"]["report_url"]}')
+        elif a.get("rel_build") and a["base"] is not None and a["base"]["label"].startswith("rc."):
+            rb = a["rel_build"]
+            L.append(f'  Previous release {a["rel_label"]}: #{rb["build_number"]} ({pr(rb):.1f}%). Report: {rb["report_url"]}. The dashboard could not compare it automatically (its report could not be fetched), so the "previous release" check shows n/a for this platform; open it yourself if you need it.')
+    L += [""] + _how_to_read()
+    L += ["", f"Background: pass rate = passed / (passed + failed), not-applicable tests excluded. A failure is 'unknown' when it is not a known, already-tracked failure. The limits behind the checks ({C.MIN_PASS:.0f}% pass rate, {C.TOLERANCE:.0f}-point margin, {C.KEEP_MIN:.0f}% still passing, {C.RUN_MIN:.0f}% run) are PROPOSED, not approved, so a small miss is a judgment call, not an automatic fail."]
+    if tickets:
+        shown = tickets[:C.ANALYSIS_MAX_TICKETS]
+        L += ["", f"Everything in this release ({len(tickets)} tickets, all of them; match failing areas against these to judge whether a regression can be explained by a change):"]
+        L += [f'- {t["key"]} ({t["issue_type"]}): {re.sub(chr(10), " ", t["summary"])[:C.ANALYSIS_TICKET_CHARS]}' for t in shown]
+        if len(tickets) > len(shown): L.append(f"- ... {len(tickets) - len(shown)} more; the dashboard lists them at {C.ANALYSIS_DASHBOARD_URL}/release-tickets?fix_version={ver}")
+    L += ["", "Review items to analyse. Each says which platforms miss the check; concentrate on those, and only use the others for comparison:"]
+    for i, (members, hint) in enumerate(_items(bad), 1):
+        if len(members) == 1:
+            c = members[0]
+            L += [f'{i}. {c["check"]}', f'   Result on every platform: {c["result"]}']
+            if c.get("misses"): L.append("   Misses on: " + "  |  ".join(c["misses"]))
+        else:
+            L.append(f'{i}. {" + ".join(c["check"] for c in members)}  (one question, analysed once)')
+            for c in members:
+                L.append(f'   - {c["check"]}: {c["result"]}')
+                if c.get("misses"): L.append("     Misses on: " + "  |  ".join(c["misses"]))
+        L.append(f"   Look at: {hint}")
+        if any("All release tickets" in c["check"] for c in members):
+            L += [f'   Open: {t["key"]} ({t["status"]}) {re.sub(chr(10), " ", t["summary"])[:100]}' for t in open_t[:20]]
+    met = [c["check"] for c in checks if c["met"] or not c["blocks"]]
+    if met: L += ["", "Checks already met (no analysis needed): " + "; ".join(met) + "."]
+    L += ["", "For every Review item give: (a) the reason, backed by what you saw in the reports (areas, counts, build numbers); (b) a call of IGNORE or TAKE SERIOUSLY, with a one-line justification; (c) what to do next if it is serious.",
+          "Finish with an overall recommendation: can this release go ahead, and which items, if any, must be fixed or re-run first. Keep it short and in simple words.",
+          "Do not send any mail and do not change anything; this is analysis only."]
+    return "\n".join(L)
+
 
 def build_simple(release, rc, platforms, highlights=None, sender_name="Test Automation", warns=None, waive_checks=None, picks=None):
     """Release-style mail: banner, tables, checks. Works for 1..n platforms and degrades to "n/a" when a baseline, tickets or runs are missing."""
@@ -509,20 +603,23 @@ def build_simple(release, rc, platforms, highlights=None, sender_name="Test Auto
     is_rc = lambda b: b and b["label"].startswith("rc.")
     cmp_t = cmp_table("previous RC", lambda r: r["b"] if is_rc(r["b"]) else None) + cmp_table("previous release", lambda r: r["rel"] if is_rc(r["b"]) else (r["b"] if r["b"] and r["b"]["label"] and not is_rc(r["b"]) else r["rel"]))
     cl, checks = [], []
-    def add(check, result, ok, blocks=True):
+    def add(check, result, ok, blocks=True, key=None):
         name = plain(check)
         waived = (not ok) and blocks and name in waive
         cl.append([check, result, acc_pill if waived else tick(ok)])
-        checks.append(dict(check=name, result=plain(result), met=bool(ok), blocks=bool(blocks), waived=waived))
-    add(f"Pass rate is {MIN_PASS:.0f}% or more", per(lambda r: f'{r["pct"]:.1f}%'), allv("ok_pass"))
-    if labels: add(f"No drop compared with {'the previous RC' if n > 1 and labels[0].startswith('rc.') else 'the previous release'} ({esc(prev_rc)})", per(lambda r: d1(r["pct"], r["b"]["pct"]) if r["b"] else "n/a"), allv("ok_reg"))
-    if rel_lab and n > 1: add(f"No drop compared with the previous release ({esc(rel_lab)})", per(lambda r: d1(r["pct"], r["rel"]["pct"]) if r["rel"] else "n/a"), allv("ok_rel"))
-    add(f"Stable across the last {nruns} nightly runs" if nruns > 1 else "Stability (needs 2 or more nightly runs)", per(lambda r: f'{r["spread"]:.1f} pts apart' if r["multi"] else "n/a, one run"), allv("ok_steady"))
-    add(f"Every nightly run is {MIN_PASS:.0f}% or more", per(lambda r: f'lowest {r["worst"]:.1f}%'), allv("ok_worst"))
-    if labels: add(f"{esc(prev_rc)} passes still pass ({KEEP_MIN:.0f}% or more)", per(lambda r: f'{r["keep"]:.1f}%' if r["b"] else "n/a"), allv("ok_keep"))
-    add(f"Applicable tests were run ({RUN_MIN:.0f}% or more)", per(lambda r: f'{r["run"]:.1f}% run' + (f' ({r["nexec"]} not run)' if r["nexec"] else "")), allv("ok_all"), C.RUN_MIN_ENFORCED)
+        # which platforms miss this check, with their own result (used by the analysis prompt)
+        miss = [r["a"]["label"] for r in rows if key and not r[key]]
+        misses = [plain(x) for x in result.split(" &nbsp;|&nbsp; ") if any(x.startswith(esc(l) + ": ") for l in miss)]
+        checks.append(dict(check=name, result=plain(result), met=bool(ok), blocks=bool(blocks), waived=waived, misses=misses))
+    add(f"Pass rate is {MIN_PASS:.0f}% or more", per(lambda r: f'{r["pct"]:.1f}%'), allv("ok_pass"), key="ok_pass")
+    if labels: add(f"No drop compared with {'the previous RC' if n > 1 and labels[0].startswith('rc.') else 'the previous release'} ({esc(prev_rc)})", per(lambda r: d1(r["pct"], r["b"]["pct"]) if r["b"] else "n/a"), allv("ok_reg"), key="ok_reg")
+    if rel_lab and n > 1: add(f"No drop compared with the previous release ({esc(rel_lab)})", per(lambda r: d1(r["pct"], r["rel"]["pct"]) if r["rel"] else "n/a"), allv("ok_rel"), key="ok_rel")
+    add(f"Stable across the last {nruns} nightly runs" if nruns > 1 else "Stability (needs 2 or more nightly runs)", per(lambda r: f'{r["spread"]:.1f} pts apart' if r["multi"] else "n/a, one run"), allv("ok_steady"), key="ok_steady")
+    add(f"Every nightly run is {MIN_PASS:.0f}% or more", per(lambda r: f'lowest {r["worst"]:.1f}%'), allv("ok_worst"), key="ok_worst")
+    if labels: add(f"{esc(prev_rc)} passes still pass ({KEEP_MIN:.0f}% or more)", per(lambda r: f'{r["keep"]:.1f}%' if r["b"] else "n/a"), allv("ok_keep"), key="ok_keep")
+    add(f"Applicable tests were run ({RUN_MIN:.0f}% or more)", per(lambda r: f'{r["run"]:.1f}% run' + (f' ({r["nexec"]} not run)' if r["nexec"] else "")), allv("ok_all"), C.RUN_MIN_ENFORCED, key="ok_all")
     if tk: add("All release tickets resolved or integrated", f"{len(tk) - len(open_t)} of {len(tk)} tickets", not open_t)
-    if labels: add(f"Unknown failures not higher than {esc(prev_rc)}", per(lambda r: f'{r["unk"]} (was {r["b"]["unk"]})' if r["b"] else "n/a"), allv("ok_unk"))
+    if labels: add(f"Unknown failures not higher than {esc(prev_rc)}", per(lambda r: f'{r["unk"]} (was {r["b"]["unk"]})' if r["b"] else "n/a"), allv("ok_unk"), key="ok_unk")
     failed = [c["check"] for c in checks if not c["met"] and c["blocks"]]
     unknown = [w for w in waive if w not in failed]
     if unknown: raise ReleaseMailError("Cannot accept a check that did not fail: " + "; ".join(unknown[:3]))
@@ -594,7 +691,7 @@ def build_simple(release, rc, platforms, highlights=None, sender_name="Test Auto
 {h("&#9989; Sign-off Criteria")}{chk}
 <p style="margin:16px 0 0;font-size:13px">Pass rate = passed &divide; executed tests (not-applicable tests excluded). &quot;No drop&quot; means the difference is within normal variation (95% interval, {TOLERANCE:.0f}-pt margin).{pending}</p>
 <p style="margin:18px 0 0">Thanks &amp; Regards,<br><b>{esc(sender_name)}</b></p></body></html>"""
-    return dict(subject=subj, html=body, go=go, verdict=verdict, version=ver, checks=checks, accepted=accepted, failed=failed, warnings=warns, highlights_source=hl_src,
+    return dict(subject=subj, html=body, go=go, analysis_prompt=analysis_prompt(ver, rows, checks, open_t, tk), verdict=verdict, version=ver, checks=checks, accepted=accepted, failed=failed, warnings=warns, highlights_source=hl_src,
                 tickets=dict(total=len(tk), open=len(open_t)),
                 platforms=[dict(label=r["a"]["label"], pass_pct=round(r["pct"], 1), build_number=r["a"]["cur"]["build_number"],
                                 built_at_ist=to_ist(r["a"]["cur"].get("built_at")), nightly_runs=len(r["a"]["runs"])) for r in rows])
