@@ -669,6 +669,15 @@ validation passes; do not deploy and do not touch a device.
   `"testcases": ["TC_....py", ...]`.
 - The mandatory duplicate check (§2) found an existing test that already covers the regression:
   write no candidate; `"outcome": "covered"`, `"covered_by": "<file>"`, and say why in `summary`.
+- **For both `covered` and `not_testable`, `summary` is shown directly on the dashboard to people
+  who do NOT know this code** — exactly like the `explanation` field (§ below), and the same STYLE
+  RULES apply: everyday words only, no function/variable/service/config-key names, no PR or commit
+  numbers, no jargon (race condition, flip-flop, compile-time constant, socket, binary, daemon,
+  ...). Say what a driver, fleet manager or tester would notice instead, and say *why* a testcase
+  can't exist in terms they'd recognize (e.g. "the only way to see this happen would break the
+  connection we use to run tests at all" rather than "no DSL method reaches the trigger"). Write
+  the full technical reasoning separately in `bug_analysis.json` (`not_covered_and_why`) —
+  `summary` is the plain-language version of that, not a duplicate of it.
 - **The ticket can never become an automated regression test**: `"outcome": "not_testable"`, with
   the reason in `summary`. The dashboard records Generated TCs as N/A and nobody is invited to
   run it again, so use this only for a permanent verdict, and only after the work to prove it:

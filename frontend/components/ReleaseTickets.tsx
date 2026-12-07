@@ -2019,6 +2019,10 @@ export default function ReleaseTickets({ initialQuery }: { initialQuery?: Partia
                                   <button onClick={() => setDetailsFor(t.key)} title="What changed, explained in simple words"
                                     className="rounded-md px-1.5 py-0.5 text-[11px] text-indigo-300 ring-1 ring-inset ring-indigo-400/30 transition-colors hover:bg-indigo-500/15">ⓘ What changed</button>
                                 )}
+                                {field(t.key, "generated_tcs") === "N/A" && !!genJob(t.key)?.message && (
+                                  <button onClick={() => setPanel({ kind: "job", id: genJob(t.key)!.id })} title="Why no testcase was generated"
+                                    className="rounded-md px-1.5 py-0.5 text-[11px] text-gray-300 ring-1 ring-inset ring-white/[0.15] transition-colors hover:bg-white/[0.08]">ⓘ Why N/A</button>
+                                )}
                                 {field(t.key, "generated_tcs") === "Yes" && (() => {
                                   const al = prAlerts(reqs[t.key], prMap[t.key]);
                                   const regen = runAction(t.key, "regenerate", "Regenerate after merge");
