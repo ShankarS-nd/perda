@@ -614,7 +614,7 @@ def test_every_review_item_gets_a_specific_hint_and_its_failing_platforms(fake):
     for c in res["checks"]:
         if not c["met"] and c["blocks"] and c["check"] != "All release tickets resolved or integrated":
             assert c["misses"], c["check"]                           # per-platform misses are known
-            assert "Misses on: " + "  |  ".join(c["misses"]) in p
+            assert "Misses on: " + "  |  ".join(c["misses"]) in p      # one platform: its own result is listed
 
 
 def test_rc_passes_still_pass_hint_is_matched():
@@ -660,3 +660,23 @@ def test_prompt_explains_how_to_read_reports_without_a_token(fake):
 def test_all_release_tickets_are_listed_not_a_truncated_subset(fake):
     p = failing(fake)["analysis_prompt"]
     assert "more; the dashboard lists them" not in p                    # the whole list fits the cap
+
+
+def test_clip_cuts_at_a_word_boundary():
+    assert rm._clip("short title", 70) == "short title"
+    out = rm._clip("[Octo][OTA][x.6.17.rc.3] Device reboots via camera-crash path ~2 min before scheduled post", 70)
+    assert out.endswith("...") and len(out) <= 73
+    assert out[:-3] in "[Octo][OTA][x.6.17.rc.3] Device reboots via camera-crash path ~2 min before scheduled post"
+    assert not out[:-3].endswith(" b")                                   # not the mid-word cut "... ~2 min b"
+    assert rm._clip("a\nb   c", 70) == "a b c"                           # newlines and runs of spaces collapsed
+    assert rm._clip("x" * 200, 10) == "x" * 10 + "..."                   # a single long word is still cut
+
+
+def test_prompt_says_all_platforms_instead_of_repeating_the_result(fake):
+    two_platform_state(fake, pass_now=800, fail_now=200)
+    P2 = [(l, *rm.C.PLATFORM_TABLE[l]) for l in ("D450 US", "D215 US")]
+    p = rm.build_simple("6.17", "rc.3", P2, None, "X")["analysis_prompt"]
+    assert "Misses on: all platforms" in p
+    for line in p.splitlines():
+        if "Misses on:" in line: assert "|" not in line or "all platforms" not in line   # never both forms on one line
+    assert "Result on every platform: D450 US" in p                      # the full result is still shown once, above

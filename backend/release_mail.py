@@ -481,6 +481,14 @@ _GROUPS = (
 )
 
 
+def _clip(text, n):
+    """One line, at most n characters, cut at a word boundary with an ellipsis (never mid-word)."""
+    t = re.sub(r"\s+", " ", str(text)).strip()
+    if len(t) <= n: return t
+    cut = t[:n].rsplit(" ", 1)[0] if " " in t[:n] else t[:n]
+    return cut.rstrip(" ,;:-|([") + "..."
+
+
 def _hint(name):
     return next((h for k, h in _HINTS if k in name), "Find the cause and say whether it matters for the release.")
 
@@ -527,22 +535,24 @@ def analysis_prompt(ver, rows, checks, open_t, tickets=()):
     if tickets:
         shown = tickets[:C.ANALYSIS_MAX_TICKETS]
         L += ["", f"Everything in this release ({len(tickets)} tickets, all of them; match failing areas against these to judge whether a regression can be explained by a change):"]
-        L += [f'- {t["key"]} ({t["issue_type"]}): {re.sub(chr(10), " ", t["summary"])[:C.ANALYSIS_TICKET_CHARS]}' for t in shown]
+        L += [f'- {t["key"]} ({t["issue_type"]}): {_clip(t["summary"], C.ANALYSIS_TICKET_CHARS)}' for t in shown]
         if len(tickets) > len(shown): L.append(f"- ... {len(tickets) - len(shown)} more; the dashboard lists them at {C.ANALYSIS_DASHBOARD_URL}/release-tickets?fix_version={ver}")
+    nplat = len(rows)
+    misses_line = lambda c: "all platforms" if len(c["misses"]) == nplat and nplat > 1 else "  |  ".join(c["misses"])
     L += ["", "Review items to analyse. Each says which platforms miss the check; concentrate on those, and only use the others for comparison:"]
     for i, (members, hint) in enumerate(_items(bad), 1):
         if len(members) == 1:
             c = members[0]
             L += [f'{i}. {c["check"]}', f'   Result on every platform: {c["result"]}']
-            if c.get("misses"): L.append("   Misses on: " + "  |  ".join(c["misses"]))
+            if c.get("misses"): L.append("   Misses on: " + misses_line(c))
         else:
             L.append(f'{i}. {" + ".join(c["check"] for c in members)}  (one question, analysed once)')
             for c in members:
                 L.append(f'   - {c["check"]}: {c["result"]}')
-                if c.get("misses"): L.append("     Misses on: " + "  |  ".join(c["misses"]))
+                if c.get("misses"): L.append("     Misses on: " + misses_line(c))
         L.append(f"   Look at: {hint}")
         if any("All release tickets" in c["check"] for c in members):
-            L += [f'   Open: {t["key"]} ({t["status"]}) {re.sub(chr(10), " ", t["summary"])[:100]}' for t in open_t[:20]]
+            L += [f'   Open: {t["key"]} ({t["status"]}) {_clip(t["summary"], 100)}' for t in open_t[:20]]
     met = [c["check"] for c in checks if c["met"] or not c["blocks"]]
     if met: L += ["", "Checks already met (no analysis needed): " + "; ".join(met) + "."]
     L += ["", "For every Review item give: (a) the reason, backed by what you saw in the reports (areas, counts, build numbers); (b) a call of IGNORE or TAKE SERIOUSLY, with a one-line justification; (c) what to do next if it is serious.",
