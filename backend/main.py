@@ -702,6 +702,81 @@ async def relay_audit(lines: int = 40):
     return {"lines": relay_ops.audit_tail(lines)}
 
 
+# ── Release go-ahead mail (preview + send through Jenkins Build_Report_Mailer) ──
+class ReleaseMailPreviewRequest(BaseModel):
+    release: str
+    rc: str
+    platforms: list[str]
+    sender_email: str
+    sender_name: str = ""
+    waive_checks: list[str] = []
+    builds: dict[str, int] = {}     # platform label -> chosen build number (the one the mail shows)
+
+
+class ReleaseMailBuildsRequest(BaseModel):
+    release: str
+    rc: str
+    platforms: list[str]
+
+
+class ReleaseMailSendRequest(BaseModel):
+    preview_id: str
+    recipients: list[str]
+    confirm: bool = False
+    acknowledge_review: bool = False
+
+
+@app.get("/release-mail/config")
+def release_mail_config():
+    import release_mail as rm
+    return {"platforms": list(rm.C.PLATFORM_TABLE), "default_platforms": rm.C.DEFAULT_PLATFORMS,
+            "thresholds": rm.thresholds(), "domain": rm.C.ALLOWED_DOMAIN}
+
+
+@app.get("/release-mail/sender")
+def release_mail_sender(email: str = Query("")):
+    """Checks the address typed in the sender gate and suggests the sign-off name taken from it."""
+    import release_mail as rm
+    email = email.strip()
+    if not rm.valid_email(email):
+        raise HTTPException(status_code=400, detail=f"Enter a @{rm.C.ALLOWED_DOMAIN} address")
+    try:
+        rm.sender_known(email)
+    except rm.ReleaseMailError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"email": email, "name": rm.name_from_email(email)}
+
+
+@app.post("/release-mail/builds")
+def release_mail_builds(payload: ReleaseMailBuildsRequest):
+    """The latest nightly runs of the RC per platform, so the owner can pick which one the mail shows."""
+    import release_mail as rm
+    try:
+        return rm.list_builds(payload.release, payload.rc, payload.platforms)
+    except rm.ReleaseMailError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/release-mail/preview")
+def release_mail_preview(payload: ReleaseMailPreviewRequest):
+    """Builds the mail from live data. Slow on a cold cache (report calls are made one at a time, ~3 s apart)."""
+    import release_mail as rm
+    try:
+        return rm.make_preview(payload.release, payload.rc, payload.platforms, payload.sender_email, payload.sender_name, payload.waive_checks, payload.builds)
+    except rm.ReleaseMailError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/release-mail/send")
+def release_mail_send(payload: ReleaseMailSendRequest):
+    """Sends the previewed mail ONLY to payload.recipients (all @netradyne.com). Nothing is added or defaulted."""
+    import release_mail as rm
+    try:
+        return rm.send_mail(payload.preview_id, payload.recipients, payload.confirm, payload.acknowledge_review)
+    except rm.ReleaseMailError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @app.get("/release-checklist")
 async def release_checklist_get():
     """The shared checklist. Cheap, so the page polls it to stay live."""
@@ -769,97 +844,6 @@ async def ticket_status_set(key: str, payload: TicketStatusRequest):
 class TcJobRequest(BaseModel):
     dt: str
     stage: str                       # generate | validate | include | regenerate | remove
-# ── Release go-ahead mail (preview + send through Jenkins Build_Report_Mailer) ──
-class ReleaseMailPreviewRequest(BaseModel):
-    release: str
-    rc: str
-    platforms: list[str]
-    sender_email: str
-    sender_name: str = ""
-    highlights: list[dict] = []
-    waive_checks: list[str] = []
-    builds: dict[str, int] = {}     # platform label -> chosen build number (the one the mail shows)
-
-
-class ReleaseMailBuildsRequest(BaseModel):
-    release: str
-    rc: str
-    platforms: list[str]
-
-
-class ReleaseMailSendRequest(BaseModel):
-    preview_id: str
-    recipients: list[str]
-    confirm: bool = False
-    acknowledge_review: bool = False
-
-
-@app.get("/release-mail/config")
-def release_mail_config():
-    import release_mail as rm
-    return {"platforms": list(rm.C.PLATFORM_TABLE), "default_platforms": rm.C.DEFAULT_PLATFORMS,
-            "thresholds": rm.thresholds(), "domain": rm.C.ALLOWED_DOMAIN, "max_highlights": rm.C.MAX_HIGHLIGHTS}
-
-
-@app.get("/release-mail/sender")
-def release_mail_sender(email: str = Query("")):
-    """Checks the address typed in the sender gate and suggests the sign-off name taken from it."""
-    import release_mail as rm
-    email = email.strip()
-    if not rm.valid_email(email):
-        raise HTTPException(status_code=400, detail=f"Enter a @{rm.C.ALLOWED_DOMAIN} address")
-    try:
-        rm.sender_known(email)
-    except rm.ReleaseMailError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    return {"email": email, "name": rm.name_from_email(email)}
-
-
-class ReleaseMailDraftRequest(BaseModel):
-    release: str
-    rc: str
-
-
-@app.post("/release-mail/draft-highlights")
-def release_mail_draft_highlights(payload: ReleaseMailDraftRequest):
-    """Drafts the Before/Now highlights with Claude for the owner to review in the tab. Never goes into a mail by itself."""
-    import release_mail as rm
-    try:
-        return rm.draft_highlights(payload.release, payload.rc)
-    except rm.ReleaseMailError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-
-@app.post("/release-mail/builds")
-def release_mail_builds(payload: ReleaseMailBuildsRequest):
-    """The latest nightly runs of the RC per platform, so the owner can pick which one the mail shows."""
-    import release_mail as rm
-    try:
-        return rm.list_builds(payload.release, payload.rc, payload.platforms)
-    except rm.ReleaseMailError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-
-@app.post("/release-mail/preview")
-def release_mail_preview(payload: ReleaseMailPreviewRequest):
-    """Builds the mail from live data. Slow on a cold cache (report calls are made one at a time, ~3 s apart)."""
-    import release_mail as rm
-    try:
-        return rm.make_preview(payload.release, payload.rc, payload.platforms, payload.highlights, payload.sender_email, payload.sender_name, payload.waive_checks, payload.builds)
-    except rm.ReleaseMailError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-
-@app.post("/release-mail/send")
-def release_mail_send(payload: ReleaseMailSendRequest):
-    """Sends the previewed mail ONLY to payload.recipients (all @netradyne.com). Nothing is added or defaulted."""
-    import release_mail as rm
-    try:
-        return rm.send_mail(payload.preview_id, payload.recipients, payload.confirm, payload.acknowledge_review)
-    except rm.ReleaseMailError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-
     actor: str = ""
     device_id: str = ""
     device_password: str = ""

@@ -6,7 +6,6 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://172.16.23.15:8000";
 const SENDER_KEY = "perda-release-mail-sender";
 const NETRADYNE = /^[A-Za-z0-9._%+-]+@netradyne\.com$/i;
 
-interface Highlight { key: string; area: string; before: string; now: string }
 interface Check { check: string; result: string; met: boolean; blocks: boolean; waived: boolean }
 interface Preview {
   preview_id: string;
@@ -19,7 +18,6 @@ interface Preview {
   failed: string[];
   accepted: string[];
   warnings: string[];
-  highlights_source: string;
   generated_at_ist: string;
   sender_name: string;
   tickets: { total: number; open: number };
@@ -56,7 +54,7 @@ function AnalysisPrompt({ prompt, count }: { prompt: string; count: number }) {
 
 interface SendResult { status: "queued" | "failed"; recipients: string[]; detail: string; sent_at_ist: string; verdict: string; subject: string }
 interface RunInfo { build_number: number; built_at_ist: string; pass_pct: number; passed: number; executed: number; latest: boolean }
-interface Config { platforms: string[]; default_platforms: string[]; max_highlights: number }
+interface Config { platforms: string[]; default_platforms: string[] }
 interface Sender { email: string; name: string }
 
 /** Preview only: the mail says "light dark" (the reader's client decides), so the browser would follow the system theme and
@@ -207,7 +205,6 @@ function Composer({ sender, config, onChangeSender, onRename }: { sender: Sender
   const [rc, setRc] = useState("");
   const [platforms, setPlatforms] = useState<string[]>([]);
   const [recipText, setRecipText] = useState("");
-  const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [editName, setEditName] = useState(false);
 
   // Which nightly build of the RC the mail shows, per platform. The other runs of the RC stay in as the multiple-runs check.
@@ -222,9 +219,6 @@ function Composer({ sender, config, onChangeSender, onRename }: { sender: Sender
   const buildSec = useElapsed(building);
   const [previewDark, setPreviewDark] = useState(true); // the page is dark, so the mail preview starts dark; the toggle flips it
   const [error, setError] = useState("");
-  const [drafting, setDrafting] = useState(false);
-  const draftSec = useElapsed(drafting);
-  const [draftNote, setDraftNote] = useState<{ unclear: string[]; considered: number } | null>(null);
   const [kept, setKept] = useState(false);   // "No, keep Needs review" answered; lives only for the current preview
 
   const [confirmTo, setConfirmTo] = useState<string[] | null>(null);
@@ -263,7 +257,7 @@ function Composer({ sender, config, onChangeSender, onRename }: { sender: Sender
   }, [release, rc, platformsKey, inputsOk]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activePicks: Record<string, number> = Object.fromEntries(platforms.filter((p) => picks[p] !== undefined).map((p) => [p, picks[p]]));
-  const inputsKey = JSON.stringify([release.trim(), rc.trim().toLowerCase(), [...platforms].sort(), Object.entries(activePicks).sort(), highlights, sender.email, sender.name]);
+  const inputsKey = JSON.stringify([release.trim(), rc.trim().toLowerCase(), [...platforms].sort(), Object.entries(activePicks).sort(), sender.email, sender.name]);
   const stale = !!preview && previewKey !== inputsKey;
   const { good, bad } = useMemo(() => parseRecipients(recipText), [recipText]);
 
@@ -272,21 +266,11 @@ function Composer({ sender, config, onChangeSender, onRename }: { sender: Sender
     setBuilding(true); setError(""); setResult(null); setSendError(""); setKept(false);
     try {
       const p = await api<Preview>("/release-mail/preview", post("/release-mail/preview", {
-        release, rc, platforms, sender_email: sender.email, sender_name: sender.name, highlights, waive_checks: waive, builds: activePicks,
+        release, rc, platforms, sender_email: sender.email, sender_name: sender.name, waive_checks: waive, builds: activePicks,
       }));
       setPreview(p); setPreviewKey(inputsKey);
     } catch (e) { setError((e as Error).message); if (waive.length === 0) setPreview(null); }
     setBuilding(false);
-  };
-
-  // Claude drafts Before/Now; the rows land in the editable list below and only enter the mail when you press Preview.
-  const draft = async () => {
-    setDrafting(true); setError(""); setDraftNote(null);
-    try {
-      const d = await api<{ highlights: Highlight[]; unclear: string[]; considered: number }>("/release-mail/draft-highlights", post("/release-mail/draft-highlights", { release, rc }));
-      setHighlights(d.highlights); setDraftNote({ unclear: d.unclear, considered: d.considered });
-    } catch (e) { setError((e as Error).message); }
-    setDrafting(false);
   };
 
   const openConfirm = (to: string[]) => { setAck(false); setSendError(""); setConfirmTo(to); };
@@ -390,33 +374,6 @@ function Composer({ sender, config, onChangeSender, onRename }: { sender: Sender
           {good.length > 0 && <p className="mt-1 text-xs text-gray-500">{good.length} recipient{good.length > 1 ? "s" : ""}. Nobody else is added.</p>}
         </div>
 
-        <div className="lg:col-span-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-gray-400">Highlights (optional). Leave empty to use the saved list or the ticket list.</span>
-            <button onClick={draft} disabled={drafting || !/^\d+\.\d+$/.test(release.trim()) || !/^rc\.\d+$/i.test(rc.trim())} className="ml-auto mr-4 text-xs text-emerald-300 hover:text-emerald-200 disabled:opacity-40">{drafting ? <span className="inline-flex items-center gap-1.5"><Spinner className="h-3.5 w-3.5" />Drafting with Claude… {draftSec} s</span> : "✨ Draft with Claude"}</button>
-            <button
-              onClick={() => setHighlights((h) => [...h, { key: "", area: "", before: "", now: "" }])}
-              disabled={highlights.length >= (config?.max_highlights ?? 15)}
-              className="text-xs text-indigo-300 hover:text-indigo-200 disabled:opacity-40"
-            >+ Add highlight</button>
-          </div>
-          {draftNote && (
-            <p className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-200">
-              Drafted by Claude from {draftNote.considered} feature tickets and their pull-request titles. Check every row and edit it: Claude only knows what the tickets say.
-              {draftNote.unclear.length > 0 && <> “Not described in the ticket” in Before ({draftNote.unclear.join(", ")}): write the old behaviour or leave as is. Nothing goes into the mail until you press Preview.</>}
-            </p>
-          )}
-          {highlights.map((h, i) => (
-            <div key={i} className="mt-2 grid gap-2 sm:grid-cols-[110px_1fr_1.5fr_1.5fr_auto]">
-              {(["key", "area", "before", "now"] as const).map((f) => (
-                <input key={f} value={h[f]} placeholder={f === "key" ? "DT-1234" : f === "area" ? "Area" : f === "before" ? "Before (plain words)" : "Now (plain words)"} aria-label={f}
-                  onChange={(e) => setHighlights((cur) => cur.map((x, j) => (j === i ? { ...x, [f]: e.target.value } : x)))} className={INPUT} />
-              ))}
-              <button onClick={() => setHighlights((cur) => cur.filter((_, j) => j !== i))} className="px-2 text-gray-500 hover:text-red-300" aria-label="Remove highlight">✕</button>
-            </div>
-          ))}
-        </div>
-
         <div className="flex flex-wrap items-center gap-3 lg:col-span-3">
           <button onClick={() => build()} disabled={!canPreview} className={`${BTN} bg-indigo-500 text-white hover:bg-indigo-400`}>{building ? <span className="inline-flex items-center gap-2"><Spinner />Building the mail…</span> : "Preview"}</button>
           {building && <span className="text-xs text-gray-500">{buildSec} s</span>}
@@ -482,7 +439,6 @@ function Composer({ sender, config, onChangeSender, onRename }: { sender: Sender
           {!preview.thresholds.approved && <p className="text-xs text-gray-500">The sign-off limits (90%, 3-pt margin, 95%, 98%) are proposed and not yet approved; the mail says so.</p>}
           <p className="text-xs text-gray-500">
             Based on {preview.platforms.map((p) => `${p.label} build #${p.build_number} (${p.built_at_ist || "time unknown"}, ${p.nightly_runs} nightly run${p.nightly_runs > 1 ? "s" : ""})`).join(" · ")}.
-            Highlights: {preview.highlights_source}.
           </p>
 
           <div className="overflow-x-auto rounded-xl border border-white/[0.06]">

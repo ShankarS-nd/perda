@@ -32,7 +32,6 @@ logger = logging.getLogger("release_mail")
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(HERE, "cache", "release_mail")
 PREVIEW_DIR = os.path.join(CACHE_DIR, "previews")
-HIGHLIGHT_DIR = os.path.join(HERE, "release_mail_data")
 IST = timezone(timedelta(hours=5, minutes=30))
 CATS = ["pass", "known_fail", "unknown_fail", "ne"]
 ACC = [("#4f46e5", "c0"), ("#0e7490", "c1"), ("#047857", "c0"), ("#b45309", "c1")]
@@ -90,10 +89,12 @@ def report(platform, bb, rb):
     if os.path.exists(f):                    # a cached report never waits behind someone else's network calls
         with open(f) as fh:
             return json.load(fh)
+    _raise_if_recently_failed(f)             # a report that just failed is not retried (and waited on) again for every preview
     with _REPORT_LOCK:
         if os.path.exists(f):
             with open(f) as fh:
                 return json.load(fh)
+        _raise_if_recently_failed(f)
         for attempt in range(C.REPORT_RETRIES):
             wait = _last_report_call + C.REPORT_GAP_SEC - time.monotonic()
             if wait > 0:
@@ -113,9 +114,32 @@ def report(platform, bb, rb):
                 logger.warning("report %s %s vs %s attempt %d failed: %s", platform, base, run, attempt + 1, type(e).__name__)
                 if isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code != 429:
                     break
+                if isinstance(e, urllib.error.HTTPError) and e.code >= 500 and attempt + 1 >= C.REPORT_SERVER_ERROR_ATTEMPTS:
+                    break                    # the report service itself answered with an error (e.g. an expired artifact link): more waiting rarely helps
                 if attempt < C.REPORT_RETRIES - 1:
-                    time.sleep(C.REPORT_BACKOFF_SEC * (attempt + 1))
-    raise ReleaseMailError(f"report {platform} {base} vs {run} could not be fetched")
+                    time.sleep(C.REPORT_SERVER_ERROR_WAIT_SEC if isinstance(e, urllib.error.HTTPError) and e.code >= 500 else C.REPORT_BACKOFF_SEC * (attempt + 1))
+    msg = f"report {platform} {base} vs {run} could not be fetched"
+    try:
+        with open(f + ".fail", "w") as fh:
+            json.dump({"at": time.time(), "msg": msg}, fh)
+    except OSError:
+        pass
+    raise ReleaseMailError(msg)
+
+
+def _raise_if_recently_failed(f):
+    """Failed fetches are remembered for REPORT_FAIL_TTL_SEC, so a second preview (or accepting a review item) answers at once."""
+    try:
+        with open(f + ".fail") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if time.time() - d.get("at", 0) < C.REPORT_FAIL_TTL_SEC:
+        raise ReleaseMailError(d.get("msg", "report could not be fetched"))
+    try:
+        os.remove(f + ".fail")
+    except OSError:
+        pass
 
 
 def status_map(d, side):
@@ -267,119 +291,6 @@ def analyse(release, rc, platforms, warns, picks=None):
 
 
 # ---------------------------------------------------------------- inputs
-def clean_highlights(raw):
-    """Highlights typed in the tab: [{key, area, before, now}]. Rows left completely empty are ignored."""
-    out = []
-    for i, x in enumerate(raw or [], 1):
-        if not isinstance(x, dict): raise ReleaseMailError(f"highlight {i} is not a row")
-        row = {k: re.sub(r"\s+", " ", str(x.get(k) or "")).strip() for k in ("key", "area", "before", "now")}
-        if not any(row.values()): continue
-        missing = [k for k in ("area", "before", "now") if not row[k]]
-        if missing: raise ReleaseMailError(f"highlight {i}: fill in {', '.join(missing)} (or clear the row)")
-        if any(len(v) > 400 for v in row.values()): raise ReleaseMailError(f"highlight {i} is too long (max 400 characters per field)")
-        out.append(row)
-    if len(out) > C.MAX_HIGHLIGHTS: raise ReleaseMailError(f"at most {C.MAX_HIGHLIGHTS} highlights")
-    return out
-
-
-# ---------------------------------------------------------------- automatic draft of the Before / Now highlights
-def _draft_prompt(rows):
-    lines = "\n".join(f'{r["key"]} | {r["type"]} | {r["summary"]}' + (" | PRs: " + "; ".join(r["prs"]) if r["prs"] else "") for r in rows)
-    return f"""You are helping a test-automation engineer write the "What is in this release" part of a release go-ahead mail.
-Below are the tickets of one software release for a vehicle camera device (one per line: key | type | title | titles of its merged pull requests).
-
-Pick the {C.DRAFT_COUNT} changes that matter most to someone who uses or supports the product: new or visibly changed behaviour, reliability or recovery fixes, connectivity, storage, updates, safety. Skip internal housekeeping (code unification, merges between branches, refactors, test-only work, POCs, version bumps, CAN or config tweaks with no visible effect).
-For each, write in very simple language, one short sentence each, for a non-engineer:
-  - "area": 2 to 4 words, e.g. "Wi-Fi hotspot".
-  - "before": how the product behaved before this change.
-  - "now": how it behaves now.
-Use ONLY what the title and pull-request titles say. If they do not tell you the old behaviour, set "before" to exactly "{C.NOT_STATED}" and do not guess. Never invent numbers, versions or customer names.
-Answer with ONLY a JSON array, no other text: [{{"key": "DT-1234", "area": "...", "before": "...", "now": "..."}}]. Each key must be one of the tickets below.
-
-TICKETS
-{lines}
-"""
-
-
-def _tickets_with_prs(release, rc):
-    ver = f"x.{release}.{rc}"
-    tk = get(f"/release-tickets?fix_version={urllib.parse.quote(ver)}")["tickets"]
-    feats = [t for t in tk if t["issue_type"] != "Bug" and not t["issue_type"].lower().startswith("sub")][:C.DRAFT_MAX_TICKETS]
-    prs = {}
-    for i in range(0, len(feats), 60):
-        try: prs.update(get("/release-tickets/prs?keys=" + ",".join(t["key"] for t in feats[i:i + 60])) or {})
-        except ReleaseMailError: pass       # PR titles are extra context; the draft still works on ticket titles
-    rows = [dict(key=t["key"], type=t["issue_type"], summary=re.sub(r"\s+", " ", re.sub(r"^\s*(CLONE\s*-\s*)?", "", t["summary"])).strip()[:200],
-                 prs=[re.sub(r"\s+", " ", p.get("title", "")).strip()[:160] for p in (prs.get(t["key"]) or []) if p.get("status") == "MERGED"][:3]) for t in feats]
-    return tk, rows
-
-
-def parse_draft(text, valid_keys):
-    """The model's answer -> clean highlight rows. Anything that is not a listed ticket is dropped; nothing here trusts the model."""
-    m = re.search(r"\[.*\]", text or "", re.S)
-    if not m: raise ReleaseMailError("The draft did not come back in the expected form: try again")
-    try: raw = json.loads(m.group(0))
-    except ValueError: raise ReleaseMailError("The draft did not come back in the expected form: try again")
-    out = []
-    for x in raw if isinstance(raw, list) else []:
-        if not isinstance(x, dict) or str(x.get("key", "")).strip() not in valid_keys: continue
-        row = {k: re.sub(r"\s+", " ", str(x.get(k) or "")).strip()[:400] for k in ("key", "area", "before", "now")}
-        if not row["area"] or not row["now"]: continue
-        row["before"] = row["before"] or C.NOT_STATED
-        if row["key"] not in [o["key"] for o in out]: out.append(row)
-    if not out: raise ReleaseMailError("The draft had no usable items: try again, or type the highlights")
-    return out[:C.MAX_HIGHLIGHTS]
-
-
-def _claude_login_from_file():
-    """The Claude login token from the worker's settings file, or "". Reads that one variable only; the value is never logged or shown."""
-    try:
-        with open(os.path.expanduser(C.CLAUDE_TOKEN_FILE)) as fh:
-            for line in fh:
-                line = line.strip()
-                if line.startswith("export "): line = line[7:].strip()
-                name, sep, value = line.partition("=")
-                if sep and name.strip() == C.CLAUDE_TOKEN_VAR:
-                    return value.strip().strip("\"'")
-    except OSError:
-        pass
-    return ""
-
-
-def _claude_env():
-    """Environment for the `claude` command: the backend's own, plus the CLI's folder on PATH (it is a node script), plus the Claude login if the backend has none."""
-    env = dict(os.environ)
-    if os.path.isabs(C.CLAUDE_BIN):          # its own folder holds `node`, which the service PATH may lack
-        env["PATH"] = os.path.dirname(C.CLAUDE_BIN) + os.pathsep + env.get("PATH", "")
-    if not env.get(C.CLAUDE_TOKEN_VAR):
-        token = _claude_login_from_file()
-        if token: env[C.CLAUDE_TOKEN_VAR] = token
-    return env
-
-
-def draft_highlights(release, rc):
-    """Drafts Before/Now rows with `claude -p` (no tools, nothing sent anywhere but the model). The owner reviews them in the tab."""
-    import subprocess, tempfile
-    release, rc, _ = check_inputs(release, rc, list(C.PLATFORM_TABLE)[:1])   # only the release/RC format is checked here
-    tk, rows = _tickets_with_prs(release, rc)
-    if not rows: raise ReleaseMailError(f"No feature tickets found for x.{release}.{rc}: type the highlights instead")
-    cmd = [C.CLAUDE_BIN, "-p", _draft_prompt(rows), "--model", C.DRAFT_MODEL, "--output-format", "json", "--tools", "",
-           "--no-session-persistence", "--disable-slash-commands"]
-    try:
-        with tempfile.TemporaryDirectory() as cwd:
-            r = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=C.DRAFT_TIMEOUT_SEC, env=_claude_env())
-    except FileNotFoundError: raise ReleaseMailError("The claude CLI was not found on the server")
-    except subprocess.TimeoutExpired: raise ReleaseMailError("Drafting took too long: try again")
-    if r.returncode != 0:
-        logger.warning("highlight draft failed: rc=%s", r.returncode)
-        raise ReleaseMailError("Claude could not draft the highlights (is the server logged in to Claude?)")
-    try: text = json.loads(r.stdout).get("result", "")
-    except ValueError: text = r.stdout
-    items = parse_draft(text, {x["key"] for x in rows})
-    return dict(highlights=items, considered=len(rows), tickets=len(tk), model=C.DRAFT_MODEL,
-                unclear=[x["key"] for x in items if x["before"] == C.NOT_STATED], generated_at_ist=now_ist())
-
-
 def check_inputs(release, rc, platform_labels):
     release, rc = (release or "").strip(), (rc or "").strip().lower()
     if not RELEASE_RE.match(release): raise ReleaseMailError("Release must look like 6.17")
@@ -561,7 +472,7 @@ def analysis_prompt(ver, rows, checks, open_t, tickets=()):
     return "\n".join(L)
 
 
-def build_simple(release, rc, platforms, highlights=None, sender_name="Test Automation", warns=None, waive_checks=None, picks=None):
+def build_simple(release, rc, platforms, sender_name="Test Automation", warns=None, waive_checks=None, picks=None):
     """Release-style mail: banner, tables, checks. Works for 1..n platforms and degrades to "n/a" when a baseline, tickets or runs are missing."""
     warns = warns if warns is not None else []
     MIN_PASS, TOLERANCE, SPREAD, KEEP_MIN, RUN_MIN = C.MIN_PASS, C.TOLERANCE, C.SPREAD, C.KEEP_MIN, C.RUN_MIN
@@ -644,34 +555,6 @@ def build_simple(release, rc, platforms, highlights=None, sender_name="Test Auto
     if rel_lab and n > 1: cmpwith.append(f"previous release {rel_lab}")
     cmpwith.append(f"the last {nruns} nightly run{'s' if nruns > 1 else ''}")
     info = table(["Item", "Details"], [["Version", esc(ver)], ["Platforms", ", ".join(esc(r["a"]["label"]) for r in rows)], ["Result", ("&#128994; " if go else "&#128992; ") + verdict], ["Compared with", ", ".join(cmpwith)]])
-    kinds = collections.Counter(t["issue_type"] for t in tk)
-    bugs = kinds.get("Bug", 0); feats = [t for t in tk if t["issue_type"] in ("Story", "Task")]
-    short = lambda t: re.sub(r"\s+", " ", re.sub(r"^\s*(CLONE\s*-\s*)?", "", t["summary"])).strip()
-    short = (lambda f: (lambda t: (f(t)[:95].rsplit(" ", 1)[0] + "...") if len(f(t)) > 98 else f(t)))(short)
-    feats.sort(key=lambda t: (t["issue_type"] != "Story", t["key"]))
-    # highlight priority: typed in the tab > saved highlights file > tickets labelled release-highlight > first 10 Story/Task one-liners
-    hf = os.path.join(HIGHLIGHT_DIR, f"highlights_{release}.{rc}.json")
-    marked = [t for t in tk if "release-highlight" in t.get("labels", [])]
-    if highlights:
-        hl, hl_src = highlights, "typed in the tab"
-    elif os.path.exists(hf):
-        with open(hf) as fh: hl = json.load(fh)
-        hl_src = "saved highlights file (Before wording not yet confirmed by the owner)"
-    elif marked:
-        hl, hl_src = [[t["key"], short(t)] for t in marked[:C.HIGHLIGHT_FALLBACK_COUNT]], "tickets labelled release-highlight"
-    else:
-        hl, hl_src = [[t["key"], short(t)] for t in feats[:C.HIGHLIGHT_FALLBACK_COUNT]], "first Story/Task tickets"
-    if not hl: hl_src = "none"
-    if hl and isinstance(hl[0], dict):
-        high = table(["What changed", "Before", "Now"], [[f'<b>{esc(x["area"])}</b>' + (f'<br><span style="font-size:13px">{esc(x["key"])}</span>' if x.get("key") else ""), esc(x["before"]), esc(x["now"])] for x in hl])
-    else:
-        high = table(["Ticket", "Highlight"], [[esc(k), esc(v)] for k, v in hl]) if hl else ""
-    if tk:
-        content = f'{h_("&#128230; What is in this release")}<p style="margin:0 0 12px;font-size:16px">{len(tk)} tickets: {bugs} bug fixes and {len(tk) - bugs} features, improvements and tasks.' + (" Key changes, in simple words:" if high else "") + f'</p>{high}'
-    elif highlights:       # no ticket list, but the user typed highlights: show them rather than drop them silently
-        content = f'{h_("&#128230; What is in this release")}<p style="margin:0 0 12px;font-size:16px">Key changes, in simple words:</p>{high}'
-    else:
-        content = ""
     srows = [["Tests in the suite", *[f'{r["a"]["ov"]["total"]:,}' for r in rows]], ["Executed on the device", *[f'{r["ex"]:,}' for r in rows]],
              ["Passed", *[f'<b>{r["a"]["cur"]["pass_count"]:,}</b>' for r in rows]], ["Not applicable to the device", *[f'{r["a"]["ov"]["not_applicable"]:,}' for r in rows]]]
     if labels: srows.append([f"Failures fixed since {prev_rc}", *[(f'{r["b"]["fixed"]}' if r["b"] else "n/a") for r in rows]])
@@ -697,24 +580,22 @@ def build_simple(release, rc, platforms, highlights=None, sender_name="Test Auto
 {h("&#128202; Results")}{res}
 {h("&#129514; Test Automation Statistics")}{stats}
 {cmp_t}
-{content}
 {h("&#9989; Sign-off Criteria")}{chk}
 <p style="margin:16px 0 0;font-size:13px">Pass rate = passed &divide; executed tests (not-applicable tests excluded). &quot;No drop&quot; means the difference is within normal variation (95% interval, {TOLERANCE:.0f}-pt margin).{pending}</p>
 <p style="margin:18px 0 0">Thanks &amp; Regards,<br><b>{esc(sender_name)}</b></p></body></html>"""
-    return dict(subject=subj, html=body, go=go, analysis_prompt=analysis_prompt(ver, rows, checks, open_t, tk), verdict=verdict, version=ver, checks=checks, accepted=accepted, failed=failed, warnings=warns, highlights_source=hl_src,
+    return dict(subject=subj, html=body, go=go, analysis_prompt=analysis_prompt(ver, rows, checks, open_t, tk), verdict=verdict, version=ver, checks=checks, accepted=accepted, failed=failed, warnings=warns,
                 tickets=dict(total=len(tk), open=len(open_t)),
                 platforms=[dict(label=r["a"]["label"], pass_pct=round(r["pct"], 1), build_number=r["a"]["cur"]["build_number"],
                                 built_at_ist=to_ist(r["a"]["cur"].get("built_at")), nightly_runs=len(r["a"]["runs"])) for r in rows])
 
 
 # ---------------------------------------------------------------- preview store and sending
-def make_preview(release, rc, platform_labels, highlights, sender_email, sender_name, waive_checks=None, builds=None):
+def make_preview(release, rc, platform_labels, sender_email, sender_name, waive_checks=None, builds=None):
     release, rc, platforms = check_inputs(release, rc, platform_labels)
     if not valid_email(sender_email): raise ReleaseMailError(f"Sender address must be a @{C.ALLOWED_DOMAIN} address")
     sender_known(sender_email)
     name = clean_name(sender_name or name_from_email(sender_email))
-    hl = clean_highlights(highlights)
-    res = build_simple(release, rc, platforms, hl, name, waive_checks=waive_checks, picks=clean_picks(builds, platforms))
+    res = build_simple(release, rc, platforms, name, waive_checks=waive_checks, picks=clean_picks(builds, platforms))
     res.update(generated_at_ist=now_ist(), sender_name=name, release=release, rc=rc, platform_labels=[p[0] for p in platforms],
                thresholds=thresholds(), criteria_approved=C.CRITERIA_APPROVED)
     pid = uuid.uuid4().hex

@@ -21,8 +21,9 @@ REPORT_GAP_SEC = 3.0      # minimum gap between two /test-report-summary calls (
 REPORT_RETRIES = 4
 REPORT_BACKOFF_SEC = 20   # wait is BACKOFF * attempt number
 REPORT_TIMEOUT_SEC = 240
-HIGHLIGHT_FALLBACK_COUNT = 10
-MAX_HIGHLIGHTS = 15
+REPORT_SERVER_ERROR_ATTEMPTS = 2   # tries when the report service itself answers 5xx (other failures use REPORT_RETRIES)
+REPORT_SERVER_ERROR_WAIT_SEC = 5   # pause before that second try
+REPORT_FAIL_TTL_SEC = 1800         # a report that could not be fetched is not retried for this long
 
 # label -> (build-log product, report platform). The two D210 labels are inferred from the product names:
 # K1_UK was verified against the report API, K1_US was not.
@@ -48,19 +49,8 @@ MAX_RECIPIENTS = 50
 # Credentials are read from the environment (.env) at send time, never stored here:
 #   JENKINS_USER, JENKINS_TOKEN
 
-# ---- automatic highlight drafting (same route as the test-case worker: the `claude` CLI, `claude -p`) ----
-CLAUDE_BIN = os.environ.get("RELEASE_MAIL_CLAUDE", "claude")
-DRAFT_MODEL = os.environ.get("RELEASE_MAIL_DRAFT_MODEL", os.environ.get("TC_WORKER_MODEL", "sonnet"))
-# The test-case worker logs in to Claude with CLAUDE_CODE_OAUTH_TOKEN from its own settings file. When the backend itself has no Claude
-# login, the drafting call reads ONLY that one variable from this file, at call time, and hands it to the `claude` command alone.
-CLAUDE_TOKEN_FILE = os.environ.get("RELEASE_MAIL_CLAUDE_TOKEN_FILE", "~/.config/perda-tc-worker.env")
-CLAUDE_TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
-DRAFT_TIMEOUT_SEC = 300
-DRAFT_COUNT = 6           # items asked for (the tab lets the owner add or remove)
-DRAFT_MAX_TICKETS = 150   # non-bug tickets sent to the model
 ANALYSIS_MAX_TICKETS = 150  # release tickets listed in the analysis prompt as context (all of them in practice)
 ANALYSIS_TICKET_CHARS = 70
 # what the pasted analysis prompt tells the other Claude session about reaching Jenkins and the dashboard (names only, never a token)
 ANALYSIS_JENKINS_USER = os.environ.get("RELEASE_MAIL_ANALYSIS_JENKINS_USER", "s.shankar@netradyne.com")
 ANALYSIS_DASHBOARD_URL = os.environ.get("RELEASE_MAIL_ANALYSIS_DASHBOARD_URL", "http://172.16.23.15:8000")
-NOT_STATED = "Not described in the ticket"

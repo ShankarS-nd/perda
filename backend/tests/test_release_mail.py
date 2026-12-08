@@ -64,7 +64,6 @@ def fake(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rm, "get", get)
     monkeypatch.setattr(rm, "report", report)
-    monkeypatch.setattr(rm, "HIGHLIGHT_DIR", str(tmp_path / "none"))
     return state
 
 
@@ -80,7 +79,7 @@ def two_platform_state(fake, pass_now=930, fail_now=70):
 def test_go_ahead_two_platforms_no_test_ids(fake):
     two_platform_state(fake)
     p = [(l, *rm.C.PLATFORM_TABLE[l]) for l in ("D450 US", "D215 US")]
-    res = rm.build_simple("6.17", "rc.3", p, None, "S Shankar")
+    res = rm.build_simple("6.17", "rc.3", p, "S Shankar")
     assert res["go"] is True and res["verdict"] == "Go-Ahead"
     assert res["subject"].startswith("[GO] x.6.17.rc.3 | D450 US 9")
     assert "Test Automation result" in res["subject"]
@@ -89,17 +88,17 @@ def test_go_ahead_two_platforms_no_test_ids(fake):
     assert all(c["met"] for c in res["checks"])
     # section order from the handoff
     order = ["Release Information", "Overview", "Results", "Test Automation Statistics", "Compared with the previous RC",
-             "Compared with the previous release", "What is in this release", "Sign-off Criteria"]
+             "Compared with the previous release", "Sign-off Criteria"]
     pos = [res["html"].index(s) for s in order]
     assert pos == sorted(pos)
-    assert "2 tickets: 1 bug fixes and 1 features" in res["html"]
-    assert res["highlights_source"] == "first Story/Task tickets"
+    assert "What is in this release" not in res["html"]          # section removed on the owner's review; the release tickets still feed the sign-off check
+    assert "highlights_source" not in res
 
 
 def test_failing_release_needs_review(fake):
     two_platform_state(fake, pass_now=800, fail_now=200)
     p = [("D450 US", *rm.C.PLATFORM_TABLE["D450 US"])]
-    res = rm.build_simple("6.17", "rc.3", p, None, "X")
+    res = rm.build_simple("6.17", "rc.3", p, "X")
     assert res["go"] is False and res["subject"].startswith("[REVIEW]")
     assert any(not c["met"] for c in res["checks"])
     assert "Needs review" in res["html"]
@@ -108,7 +107,7 @@ def test_failing_release_needs_review(fake):
 def test_open_ticket_blocks_go(fake):
     two_platform_state(fake)
     fake["tickets"][0]["status"] = "In Progress"
-    res = rm.build_simple("6.17", "rc.3", [("D450 US", "BAGHEERA3_NA", "B3_US")], None, "X")
+    res = rm.build_simple("6.17", "rc.3", [("D450 US", "BAGHEERA3_NA", "B3_US")], "X")
     assert res["go"] is False
 
 
@@ -116,7 +115,7 @@ def test_rc1_compares_only_with_previous_release(fake):
     fake["builds"]["6.17"] = runs("BAGHEERA3_NA", "6.17", "rc.1", 930, 70)
     fake["builds"]["6.16"] = runs("BAGHEERA3_NA", "6.16", "rc.3", 920, 80, job="v1") + runs("BAGHEERA3_NA", "6.16", "rc.4", 925, 75, start=900, job="v1")
     fake["tickets"] = []
-    res = rm.build_simple("6.17", "rc.1", [("D450 US", "BAGHEERA3_NA", "B3_US")], None, "X")
+    res = rm.build_simple("6.17", "rc.1", [("D450 US", "BAGHEERA3_NA", "B3_US")], "X")
     assert "6.16.rc.4" in res["html"] and "6.16.rc.3" not in res["html"]
     assert "Compared with the previous RC" not in res["html"]
     assert fake["reports"] == 1
@@ -126,7 +125,7 @@ def test_no_baseline_degrades_to_na(fake):
     fake["builds"]["6.0"] = runs("BAGHEERA3_NA", "6.0", "rc.1", 930, 70)
     fake["tickets"] = None
     w = []
-    res = rm.build_simple("6.0", "rc.1", [("D450 US", "BAGHEERA3_NA", "B3_US")], None, "X", w)
+    res = rm.build_simple("6.0", "rc.1", [("D450 US", "BAGHEERA3_NA", "B3_US")], "X", w)
     assert "n/a" in res["html"] and fake["reports"] == 0
     assert any("release tickets unavailable" in x for x in res["warnings"])
     assert res["verdict"] in ("Go-Ahead", "Needs review")
@@ -136,11 +135,11 @@ def test_platform_without_runs_is_dropped_with_warning(fake):
     two_platform_state(fake)
     fake["builds"]["6.17"] = [b for b in fake["builds"]["6.17"] if b["product"] == "BAGHEERA3_NA"]
     p = [("D450 US", "BAGHEERA3_NA", "B3_US"), ("D215 US", "KRAIT2_NA", "K2_US")]
-    res = rm.build_simple("6.17", "rc.3", p, None, "X")
+    res = rm.build_simple("6.17", "rc.3", p, "X")
     assert [x["label"] for x in res["platforms"]] == ["D450 US"]
     assert any("D215 US" in w for w in res["warnings"])
     with pytest.raises(rm.ReleaseMailError):
-        rm.build_simple("6.17", "rc.9", p, None, "X")
+        rm.build_simple("6.17", "rc.9", p, "X")
 
 
 def test_four_platforms_render(fake):
@@ -149,33 +148,8 @@ def test_four_platforms_render(fake):
     fake["builds"]["6.16"] += runs("KRAIT_NA", "6.16", "rc.4", 920, 80, start=40, job="v1") + runs("KRAIT_UK", "6.16", "rc.4", 920, 80, start=60, job="v1")
     four = ["D450 US", "D215 US", "D210 US", "D210 UK"]
     p = [(l, *rm.C.PLATFORM_TABLE[l]) for l in four]
-    res = rm.build_simple("6.17", "rc.3", p, None, "X")
+    res = rm.build_simple("6.17", "rc.3", p, "X")
     assert [x["label"] for x in res["platforms"]] == four
-
-
-def test_typed_highlights_win_and_are_escaped(fake):
-    two_platform_state(fake)
-    hl = rm.clean_highlights([{"key": "DT-9", "area": "Wi-Fi <b>", "before": "Slow", "now": "Fast ${x}"}, {"key": "", "area": "", "before": "", "now": ""}])
-    res = rm.build_simple("6.17", "rc.3", [("D450 US", "BAGHEERA3_NA", "B3_US")], hl, "X")
-    assert res["highlights_source"] == "typed in the tab"
-    assert "Wi-Fi &lt;b&gt;" in res["html"] and "Wi-Fi <b>" not in res["html"] and "What changed" in res["html"]
-
-
-def test_highlight_fallback_order(fake, tmp_path):
-    two_platform_state(fake)
-    fake["tickets"][1]["labels"] = ["release-highlight"]
-    res = rm.build_simple("6.17", "rc.3", [("D450 US", "BAGHEERA3_NA", "B3_US")], None, "X")
-    assert res["highlights_source"] == "tickets labelled release-highlight"
-    d = tmp_path / "hl"; d.mkdir()
-    (d / "highlights_6.17.rc.3.json").write_text('[{"key":"A","area":"Area","before":"b","now":"n"}]')
-    rm.HIGHLIGHT_DIR = str(d)
-    res = rm.build_simple("6.17", "rc.3", [("D450 US", "BAGHEERA3_NA", "B3_US")], None, "X")
-    assert res["highlights_source"].startswith("saved highlights file")
-
-
-def test_clean_highlights_rules():
-    with pytest.raises(rm.ReleaseMailError): rm.clean_highlights([{"area": "x", "before": "", "now": "y"}])
-    with pytest.raises(rm.ReleaseMailError): rm.clean_highlights([{"area": "x", "before": "y", "now": "z"}] * 16)
 
 
 # ---------------------------------------------------------------- inputs
@@ -215,7 +189,7 @@ class FakeResp:
 def previewed(fake, monkeypatch):
     two_platform_state(fake)
     monkeypatch.setenv("JENKINS_USER", "svc"); monkeypatch.setenv("JENKINS_TOKEN", "tok-SECRET")
-    return rm.make_preview("6.17", "rc.3", ["D450 US"], [{"key": "DT-1", "area": "A", "before": "b", "now": "Cost is ${price}"}], "s.shankar@netradyne.com", "")
+    return rm.make_preview("6.17", "rc.3", ["D450 US"], "s.shankar@netradyne.com", "")
 
 
 def test_preview_keeps_sender_name_and_ist(previewed):
@@ -225,6 +199,9 @@ def test_preview_keeps_sender_name_and_ist(previewed):
 
 def test_send_posts_only_to_given_recipients(previewed, monkeypatch):
     seen = {}
+    path = os.path.join(rm.PREVIEW_DIR, previewed["preview_id"] + ".json")       # a body containing Jenkins' variable syntax must be defused
+    stored = json.load(open(path)); stored["html"] = stored["html"].replace("</body>", "<p>Cost is ${price}</p></body>")
+    json.dump(stored, open(path, "w"))
 
     def post(url, data, auth, **kw):
         seen.update(url=url, data=data, auth=auth, kw=kw)
@@ -252,7 +229,7 @@ def test_send_refuses_without_confirm_or_bad_address(previewed, monkeypatch):
 def test_needs_review_needs_acknowledgement(fake, monkeypatch):
     two_platform_state(fake, pass_now=800, fail_now=200)
     monkeypatch.setenv("JENKINS_USER", "svc"); monkeypatch.setenv("JENKINS_TOKEN", "t")
-    pv = rm.make_preview("6.17", "rc.3", ["D450 US"], [], "s.shankar@netradyne.com", "S Shankar")
+    pv = rm.make_preview("6.17", "rc.3", ["D450 US"], "s.shankar@netradyne.com", "S Shankar")
     assert pv["go"] is False
     import requests
     calls = []
@@ -296,10 +273,10 @@ def test_report_fetch_is_cached_and_serial(monkeypatch, tmp_path):
 def test_no_data_message_names_what_exists(fake):
     two_platform_state(fake)
     with pytest.raises(rm.ReleaseMailError) as e:
-        rm.build_simple("6.17", "rc.3", [("D210 US", "KRAIT_NA", "K1_US")], None, "X")
+        rm.build_simple("6.17", "rc.3", [("D210 US", "KRAIT_NA", "K1_US")], "X")
     assert "D210 US" in str(e.value) and "D450 US, D215 US" in str(e.value)
     with pytest.raises(rm.ReleaseMailError) as e:
-        rm.build_simple("6.17", "rc.9", [("D450 US", "BAGHEERA3_NA", "B3_US")], None, "X")
+        rm.build_simple("6.17", "rc.9", [("D450 US", "BAGHEERA3_NA", "B3_US")], "X")
     assert "rc.2, rc.3" in str(e.value)
 
 
@@ -309,14 +286,14 @@ P1 = [("D450 US", "BAGHEERA3_NA", "B3_US")]
 
 def failing(fake):
     two_platform_state(fake, pass_now=800, fail_now=200)
-    return rm.build_simple("6.17", "rc.3", P1, None, "S Shankar")
+    return rm.build_simple("6.17", "rc.3", P1, "S Shankar")
 
 
 def test_waiving_failed_checks_flips_verdict_and_keeps_them_visible(fake):
     base = failing(fake)
     failed = base["failed"]
     assert base["go"] is False and failed and base["accepted"] == []
-    res = rm.build_simple("6.17", "rc.3", P1, None, "S Shankar", waive_checks=failed)
+    res = rm.build_simple("6.17", "rc.3", P1, "S Shankar", waive_checks=failed)
     assert res["go"] is True and res["verdict"] == "Go-Ahead" and res["subject"].startswith("[GO] ")
     head = res["html"].split("Release Information")[0]
     assert "Go-Ahead" in head and "Needs review" not in head
@@ -334,23 +311,23 @@ def test_waiving_failed_checks_flips_verdict_and_keeps_them_visible(fake):
 def test_partial_waiver_stays_needs_review(fake):
     base = failing(fake)
     assert len(base["failed"]) > 1
-    res = rm.build_simple("6.17", "rc.3", P1, None, "X", waive_checks=base["failed"][:1])
+    res = rm.build_simple("6.17", "rc.3", P1, "X", waive_checks=base["failed"][:1])
     assert res["go"] is False and res["subject"].startswith("[REVIEW]") and len(res["accepted"]) == 1
 
 
 def test_waiving_a_check_that_did_not_fail_is_rejected(fake):
     base = failing(fake)
     ok_name = next(c["check"] for c in base["checks"] if c["met"])
-    with pytest.raises(rm.ReleaseMailError): rm.build_simple("6.17", "rc.3", P1, None, "X", waive_checks=[ok_name])
-    with pytest.raises(rm.ReleaseMailError): rm.build_simple("6.17", "rc.3", P1, None, "X", waive_checks=["not a check"])
+    with pytest.raises(rm.ReleaseMailError): rm.build_simple("6.17", "rc.3", P1, "X", waive_checks=[ok_name])
+    with pytest.raises(rm.ReleaseMailError): rm.build_simple("6.17", "rc.3", P1, "X", waive_checks=["not a check"])
     two_platform_state(fake)       # passing release: nothing can be waived
-    with pytest.raises(rm.ReleaseMailError): rm.build_simple("6.17", "rc.3", P1, None, "X", waive_checks=[ok_name])
+    with pytest.raises(rm.ReleaseMailError): rm.build_simple("6.17", "rc.3", P1, "X", waive_checks=[ok_name])
 
 
 def test_no_waiver_is_the_old_behaviour(fake):
     failing(fake)
-    a = rm.build_simple("6.17", "rc.3", P1, None, "X")
-    b = rm.build_simple("6.17", "rc.3", P1, None, "X", waive_checks=[])
+    a = rm.build_simple("6.17", "rc.3", P1, "X")
+    b = rm.build_simple("6.17", "rc.3", P1, "X", waive_checks=[])
     assert a["html"] == b["html"] and a["subject"] == b["subject"] and a["go"] is False
     assert ">Accepted<" not in a["html"] and "Accepted by" not in a["html"]
 
@@ -358,7 +335,7 @@ def test_no_waiver_is_the_old_behaviour(fake):
 def test_sent_mail_equals_previewed_waived_mail(fake, monkeypatch):
     base = failing(fake)
     monkeypatch.setenv("JENKINS_USER", "svc"); monkeypatch.setenv("JENKINS_TOKEN", "t")
-    pv = rm.make_preview("6.17", "rc.3", ["D450 US"], [], "s.shankar@netradyne.com", "S Shankar", waive_checks=base["failed"])
+    pv = rm.make_preview("6.17", "rc.3", ["D450 US"], "s.shankar@netradyne.com", "S Shankar", waive_checks=base["failed"])
     assert pv["go"] is True and pv["accepted"] == base["failed"]
     import requests
     seen = {}
@@ -373,49 +350,10 @@ def test_sent_mail_equals_previewed_waived_mail(fake, monkeypatch):
 def test_unenforced_run_check_is_not_a_blocking_failure(fake, monkeypatch):
     two_platform_state(fake)
     monkeypatch.setattr(rm.C, "RUN_MIN", 100.0); monkeypatch.setattr(rm.C, "RUN_MIN_ENFORCED", False)
-    res = rm.build_simple("6.17", "rc.3", P1, None, "X")
+    res = rm.build_simple("6.17", "rc.3", P1, "X")
     run = next(c for c in res["checks"] if c["check"].startswith("Applicable tests were run"))
     assert not run["met"] and not run["blocks"] and res["go"] is True and res["failed"] == []
-    with pytest.raises(rm.ReleaseMailError): rm.build_simple("6.17", "rc.3", P1, None, "X", waive_checks=[run["check"]])
-
-
-# ---------------------------------------------------------------- automatic highlight draft
-def test_parse_draft_keeps_only_listed_tickets_and_fills_missing_before():
-    txt = 'Here you go:\n[{"key":"DT-1","area":"Wi-Fi","before":"","now":"Stays connected"},{"key":"DT-99","area":"x","before":"y","now":"z"},{"key":"DT-1","area":"dup","before":"a","now":"b"},{"key":"DT-2","area":"","before":"a","now":"b"}]'
-    out = rm.parse_draft(txt, {"DT-1", "DT-2"})
-    assert out == [dict(key="DT-1", area="Wi-Fi", before=rm.C.NOT_STATED, now="Stays connected")]
-    for bad in ("no json", "[]", '[{"key":"DT-77","area":"a","before":"b","now":"c"}]', "[not json]"):
-        with pytest.raises(rm.ReleaseMailError): rm.parse_draft(bad, {"DT-1"})
-
-
-def test_draft_uses_claude_cli_without_tools_and_skips_bugs(fake, monkeypatch):
-    import subprocess
-    two_platform_state(fake)
-    fake["tickets"] += [dict(key="DT-3", summary="nd_vdm unification", issue_type="Task", status="Closed", labels=[])]
-    monkeypatch.setattr(rm, "get", lambda path: ({"tickets": fake["tickets"]} if path.startswith("/release-tickets?") else {"DT-2": [dict(title="DT-2: add thing", status="MERGED")]}))
-    seen = {}
-
-    def run(cmd, **kw):
-        seen.update(cmd=cmd, kw=kw)
-        out = '[{"key":"DT-2","area":"New thing","before":"Not described in the ticket","now":"It works"}]'
-        return subprocess.CompletedProcess(cmd, 0, stdout='{"result": ' + __import__("json").dumps(out) + "}", stderr="")
-    monkeypatch.setattr(subprocess, "run", run)
-    res = rm.draft_highlights("6.17", "rc.3")
-    assert res["highlights"][0]["key"] == "DT-2" and res["unclear"] == ["DT-2"] and res["considered"] == 2
-    prompt = seen["cmd"][2]
-    assert "DT-2 | Story | New thing" in prompt and "add thing" in prompt and "DT-1 |" not in prompt   # bug excluded
-    assert seen["cmd"][seen["cmd"].index("--tools") + 1] == "" and seen["kw"]["stdin"] == subprocess.DEVNULL
-
-
-def test_draft_failures_are_user_messages(fake, monkeypatch):
-    import subprocess
-    two_platform_state(fake)
-    monkeypatch.setattr(rm, "get", lambda path: ({"tickets": fake["tickets"]} if path.startswith("/release-tickets?") else {}))
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="secret detail"))
-    with pytest.raises(rm.ReleaseMailError) as e: rm.draft_highlights("6.17", "rc.3")
-    assert "secret detail" not in str(e.value)
-    fake["tickets"] = [dict(key="DT-1", summary="x", issue_type="Bug", status="Closed", labels=[])]
-    with pytest.raises(rm.ReleaseMailError): rm.draft_highlights("6.17", "rc.3")
+    with pytest.raises(rm.ReleaseMailError): rm.build_simple("6.17", "rc.3", P1, "X", waive_checks=[run["check"]])
 
 
 # ---------------------------------------------------------------- sender check
@@ -484,7 +422,7 @@ def test_preview_refuses_unknown_sender(fake, monkeypatch):
     def refuse(e): raise rm.ReleaseMailError("not found")
     monkeypatch.setattr(rm, "sender_known", refuse)
     with pytest.raises(rm.ReleaseMailError, match="not found"):
-        rm.make_preview("6.17", "rc.3", ["D450 US"], [], "ghost@netradyne.com", "")
+        rm.make_preview("6.17", "rc.3", ["D450 US"], "ghost@netradyne.com", "")
 
 
 # ---------------------------------------------------------------- build picker and more platforms
@@ -509,8 +447,8 @@ def test_list_builds_offers_latest_runs_first(fake):
 def test_chosen_build_is_the_one_shown_and_the_rest_are_the_multiple_runs(fake):
     two_platform_state(fake)
     p = [("D450 US", "BAGHEERA3_NA", "B3_US")]
-    default = rm.build_simple("6.17", "rc.3", p, None, "X")
-    picked = rm.build_simple("6.17", "rc.3", p, None, "X", picks={"D450 US": 100})
+    default = rm.build_simple("6.17", "rc.3", p, "X")
+    picked = rm.build_simple("6.17", "rc.3", p, "X", picks={"D450 US": 100})
     assert default["platforms"][0]["build_number"] == 102 and picked["platforms"][0]["build_number"] == 100
     assert default["platforms"][0]["pass_pct"] != picked["platforms"][0]["pass_pct"]
     assert picked["platforms"][0]["nightly_runs"] == 3                      # chosen + the other two stay as the multiple-runs check
@@ -520,7 +458,7 @@ def test_chosen_build_is_the_one_shown_and_the_rest_are_the_multiple_runs(fake):
 def test_pick_outside_the_offered_runs_or_unknown_platform_is_refused(fake):
     two_platform_state(fake)
     p = [("D450 US", "BAGHEERA3_NA", "B3_US")]
-    with pytest.raises(rm.ReleaseMailError, match="not one of the latest"): rm.build_simple("6.17", "rc.3", p, None, "X", picks={"D450 US": 999})
+    with pytest.raises(rm.ReleaseMailError, match="not one of the latest"): rm.build_simple("6.17", "rc.3", p, "X", picks={"D450 US": 999})
     with pytest.raises(rm.ReleaseMailError): rm.clean_picks({"D215 US": 1}, p)
     with pytest.raises(rm.ReleaseMailError): rm.clean_picks({"D450 US": "abc"}, p)
     assert rm.clean_picks({"D450 US": "102"}, p) == {"D450 US": 102}
@@ -528,57 +466,8 @@ def test_pick_outside_the_offered_runs_or_unknown_platform_is_refused(fake):
 
 def test_preview_passes_the_pick_through(fake):
     two_platform_state(fake)
-    res = rm.make_preview("6.17", "rc.3", ["D450 US"], [], "s.shankar@netradyne.com", "S Shankar", builds={"D450 US": 100})
+    res = rm.make_preview("6.17", "rc.3", ["D450 US"], "s.shankar@netradyne.com", "S Shankar", builds={"D450 US": 100})
     assert res["platforms"][0]["build_number"] == 100
-
-
-# ---------------------------------------------------------------- Claude login for "Draft with Claude"
-@pytest.fixture
-def token_file(tmp_path, monkeypatch):
-    f = tmp_path / "worker.env"
-    f.write_text('TC_WORKER_TOKEN=do-not-pass-me\nexport CLAUDE_CODE_OAUTH_TOKEN="file-token-123"\nOTHER=x\n')
-    monkeypatch.setattr(rm.C, "CLAUDE_TOKEN_FILE", str(f))
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    return f
-
-
-def test_login_is_read_from_the_worker_file_when_the_backend_has_none(token_file):
-    env = rm._claude_env()
-    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "file-token-123"
-    assert "do-not-pass-me" not in env.values()                                           # only the one variable is taken from the file
-
-
-def test_backends_own_login_wins_and_a_missing_file_is_harmless(token_file, monkeypatch, tmp_path):
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "own-token")
-    assert rm._claude_env()["CLAUDE_CODE_OAUTH_TOKEN"] == "own-token"
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN")
-    monkeypatch.setattr(rm.C, "CLAUDE_TOKEN_FILE", str(tmp_path / "nope.env"))
-    assert "CLAUDE_CODE_OAUTH_TOKEN" not in rm._claude_env()
-
-
-def test_cli_folder_is_put_on_path_and_the_token_reaches_only_the_command(token_file, monkeypatch):
-    monkeypatch.setattr(rm.C, "CLAUDE_BIN", "/opt/x/bin/claude")
-    seen = {}
-
-    class R: returncode, stdout = 0, json.dumps({"result": json.dumps([{"key": "DT-1", "area": "A", "before": "b", "now": "n"}])})
-    monkeypatch.setattr(rm, "_tickets_with_prs", lambda rel, rc: ([{"key": "DT-1"}], [{"key": "DT-1", "summary": "s", "type": "Story", "prs": []}]))
-    monkeypatch.setattr(rm, "_draft_prompt", lambda rows: "p")
-    import subprocess
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: seen.update(kw) or R())
-    rm.draft_highlights("6.17", "rc.3")
-    assert seen["env"]["PATH"].startswith("/opt/x/bin") and seen["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "file-token-123"
-    import os as _os
-    assert "CLAUDE_CODE_OAUTH_TOKEN" not in _os.environ          # not leaked into the backend's own environment
-
-
-def test_failure_message_never_contains_the_token(token_file, monkeypatch, caplog):
-    class R: returncode, stdout, stderr = 1, "", "file-token-123 invalid"
-    monkeypatch.setattr(rm, "_tickets_with_prs", lambda rel, rc: ([{"key": "DT-1"}], [{"key": "DT-1", "summary": "s", "type": "Story", "prs": []}]))
-    monkeypatch.setattr(rm, "_draft_prompt", lambda rows: "p")
-    import subprocess
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: R())
-    with pytest.raises(rm.ReleaseMailError) as e: rm.draft_highlights("6.17", "rc.3")
-    assert "file-token-123" not in str(e.value) and "file-token-123" not in caplog.text
 
 
 # ---------------------------------------------------------------- analysis prompt for the Review items
@@ -595,7 +484,7 @@ def test_analysis_prompt_lists_review_items_with_report_links(fake):
 
 def test_analysis_prompt_is_empty_when_nothing_needs_review(fake):
     two_platform_state(fake)
-    res = rm.build_simple("6.17", "rc.3", P1, None, "X")
+    res = rm.build_simple("6.17", "rc.3", P1, "X")
     assert res["go"] is True and res["analysis_prompt"] == ""
 
 
@@ -675,8 +564,87 @@ def test_clip_cuts_at_a_word_boundary():
 def test_prompt_says_all_platforms_instead_of_repeating_the_result(fake):
     two_platform_state(fake, pass_now=800, fail_now=200)
     P2 = [(l, *rm.C.PLATFORM_TABLE[l]) for l in ("D450 US", "D215 US")]
-    p = rm.build_simple("6.17", "rc.3", P2, None, "X")["analysis_prompt"]
+    p = rm.build_simple("6.17", "rc.3", P2, "X")["analysis_prompt"]
     assert "Misses on: all platforms" in p
     for line in p.splitlines():
         if "Misses on:" in line: assert "|" not in line or "all platforms" not in line   # never both forms on one line
     assert "Result on every platform: D450 US" in p                      # the full result is still shown once, above
+
+
+# ---------------------------------------------------------------- a report that cannot be fetched is not retried on every preview
+def _http_error(code):
+    return rm.urllib.error.HTTPError("http://x", code, "err", {}, None)
+
+
+def test_failed_report_is_remembered_so_the_next_preview_answers_at_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(rm, "CACHE_DIR", str(tmp_path)); monkeypatch.setattr(rm.C, "REPORT_GAP_SEC", 0.0)
+    naps, calls = [], []
+    monkeypatch.setattr(rm.time, "sleep", lambda s: naps.append(s))
+
+    def boom(*a, **k):
+        calls.append(1); raise _http_error(500)
+    monkeypatch.setattr(rm.urllib.request, "urlopen", boom)
+    bb, rb = dict(build_number=1, report_url="u1"), dict(build_number=2, report_url="u2")
+    with pytest.raises(rm.ReleaseMailError): rm.report("B2_US", bb, rb)
+    assert len(calls) == rm.C.REPORT_SERVER_ERROR_ATTEMPTS               # a server error is tried twice, not four times
+    assert max(naps) <= rm.C.REPORT_SERVER_ERROR_WAIT_SEC                # and only a short pause in between (was 20 + 40 + 60 s)
+    before = len(calls); naps.clear()
+    with pytest.raises(rm.ReleaseMailError) as e: rm.report("B2_US", bb, rb)
+    assert len(calls) == before and naps == [] and "could not be fetched" in str(e.value)   # second preview: no network, no waiting
+
+
+def test_remembered_failure_expires_and_a_success_replaces_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(rm, "CACHE_DIR", str(tmp_path)); monkeypatch.setattr(rm.C, "REPORT_GAP_SEC", 0.0)
+    monkeypatch.setattr(rm.time, "sleep", lambda s: None)
+    state = {"fail": True, "calls": 0}
+
+    class R:
+        def __enter__(s): return s
+        def __exit__(s, *a): pass
+        def read(s): return b'{"ok": 1}'
+
+    def urlopen(*a, **k):
+        state["calls"] += 1
+        if state["fail"]: raise _http_error(500)
+        return R()
+    monkeypatch.setattr(rm.urllib.request, "urlopen", urlopen)
+    bb, rb = dict(build_number=1, report_url="u1"), dict(build_number=2, report_url="u2")
+    with pytest.raises(rm.ReleaseMailError): rm.report("B2_US", bb, rb)
+    state["fail"] = False
+    with pytest.raises(rm.ReleaseMailError): rm.report("B2_US", bb, rb)  # still remembered: not asked again
+    n = state["calls"]
+    monkeypatch.setattr(rm.C, "REPORT_FAIL_TTL_SEC", -1)                  # time passes: the memory has expired
+    assert rm.report("B2_US", bb, rb) == {"ok": 1} and state["calls"] == n + 1
+    assert rm.report("B2_US", bb, rb) == {"ok": 1} and state["calls"] == n + 1   # and now the report itself is cached
+
+
+def test_client_errors_are_not_retried_at_all(monkeypatch, tmp_path):
+    monkeypatch.setattr(rm, "CACHE_DIR", str(tmp_path)); monkeypatch.setattr(rm.C, "REPORT_GAP_SEC", 0.0)
+    monkeypatch.setattr(rm.time, "sleep", lambda s: None)
+    calls = []
+    monkeypatch.setattr(rm.urllib.request, "urlopen", lambda *a, **k: calls.append(1) or (_ for _ in ()).throw(_http_error(404)))
+    with pytest.raises(rm.ReleaseMailError): rm.report("B2_US", dict(build_number=1, report_url="a"), dict(build_number=2, report_url="b"))
+    assert len(calls) == 1
+
+
+# ---------------------------------------------------------------- the mail no longer has a "What is in this release" section
+def test_mail_has_no_release_contents_section_or_highlight_inputs(fake):
+    two_platform_state(fake)
+    res = rm.build_simple("6.17", "rc.3", [("D450 US", "BAGHEERA3_NA", "B3_US")], "X")
+    assert "What is in this release" not in res["html"] and "Key changes" not in res["html"]
+    assert "highlights_source" not in res and "tickets" in res            # the ticket counts still feed the sign-off check
+    assert any(c["check"].startswith("All release tickets") for c in res["checks"])
+    import inspect
+    assert "highlights" not in inspect.signature(rm.build_simple).parameters and "highlights" not in inspect.signature(rm.make_preview).parameters
+    assert not hasattr(rm, "draft_highlights") and not hasattr(rm, "_claude_login_from_file")      # the Claude drafting code (and its token-file reader) is gone
+
+
+# ---------------------------------------------------------------- the API routes the tab calls (a slice removal once took /builds out by accident)
+def test_release_mail_routes_are_all_there_and_drafting_is_gone():
+    import main
+    routes = {(m, r.path) for r in main.app.routes for m in getattr(r, "methods", None) or []}
+    for want in [("GET", "/release-mail/config"), ("GET", "/release-mail/sender"), ("POST", "/release-mail/builds"),
+                 ("POST", "/release-mail/preview"), ("POST", "/release-mail/send")]:
+        assert want in routes, want
+    assert ("POST", "/release-mail/draft-highlights") not in routes
+    assert {"dt", "stage", "actor", "device_id", "branch"} <= set(main.TcJobRequest.model_fields)   # the class my block once split in two

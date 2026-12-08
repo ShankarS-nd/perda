@@ -1,8 +1,0 @@
-[
- {"key": "DT-5538", "area": "Hotspot", "before": "If the Wi-Fi manager restarted, devices already connected to the hotspot were no longer tracked.", "now": "Connected devices stay tracked after a Wi-Fi manager restart."},
- {"key": "DT-5520", "area": "Cameras and alert button", "before": "The connected or disconnected state was not reported when the device started.", "now": "The state of every camera and the alert button is reported at start-up."},
- {"key": "DT-5605", "area": "Wake on SMS", "before": "The wake-on-SMS capability could fail to reach the server, and it was not reported as off when the feature was off.", "now": "The capability is delivered reliably and reported as off when the feature is off."},
- {"key": "DT-5000", "area": "Recording recovery", "before": "A leftover partial file could be judged using data from a different recording session.", "now": "Each leftover file is judged only by its own session."},
- {"key": "DT-5587", "area": "Over-the-air updates", "before": "Region settings could be followed from outside the device's own region group.", "now": "Only settings from the device's own region group are followed."},
- {"key": "DT-5740", "area": "Storage", "before": "The 256 GB Micron SSD was not supported.", "now": "The 256 GB Micron SSD is supported."}
-]
